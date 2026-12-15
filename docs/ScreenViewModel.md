@@ -40,7 +40,7 @@ ScreenViewModel 同时实现 IActivate、IDeactivate；isActive、activate、dea
 
 展示 VM 沿用项目 GUI 线程约定：对象位于应用主线程，由调用方保证生命周期在该线程同步执行。Screen 不逐次检查线程，不自动调度，也不维护转换或关闭执行标记。业务钩子及同步状态通知回调不得重入改变自身生命周期或 Conductor 管理状态；框架不提供通用拒绝、警告、排队或自动重试机制。
 
-首次 onInitialize 中初始化 true、活动 false；onActivate 中初始化和活动均为 true；onDeactivate 中活动为 false。业务钩子不得直接递归调用自身 activate/deactivate 或销毁参与对象。已关联窗口的初始化/激活钩子可以调用 tryClose，由窗口事件排队检查守卫，不在钩子调用栈内同步执行停用。不在关闭钩子中再次请求关闭；关闭请求也不表示关闭已经完成。
+首次 onInitialize 中初始化 true、活动 false；onActivate 中初始化和活动均为 true；onDeactivate 中活动为 false。业务钩子不得直接递归调用自身 activate/deactivate 或销毁参与对象。普通窗口模型可在初始化或激活钩子中调用 tryClose，由窗口事件排队检查守卫。弹窗模型在这两个钩子中调用 tryClose 会被忽略，结果不会保留。不在关闭钩子中再次请求关闭；关闭请求也不表示关闭已经完成。
 
 生命周期钩子没有失败返回值，没有异步钩子或异常恢复协议；5B 已新增请求层关闭守卫，钩子应正常返回。析构不补关闭，Screen 基类不自动传播子对象生命周期。示例 Shell 通过 Conductor 基类管理 Home；所有权和业务生命周期分别安排。
 

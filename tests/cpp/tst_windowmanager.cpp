@@ -303,16 +303,23 @@ private slots:
         QCOMPARE(vm.checks, 1);
     }
 
-    void normalWindowRejectsWithoutActivating() {
-        WindowManager manager;
-        QVERIFY(!manager.showWindow({}));
-        QVERIFY(!manager.showWindow(QVariant::fromValue(QStringLiteral("无效类型"))));
+    void normalWindowPreservesLogicalParent() {
         Conductor<ScreenViewModel> conductor;
         conductor.activateItem(std::make_unique<WindowProbe>());
         auto *child = conductor.activeItem();
         QVERIFY(child && child->parentViewModel() == &conductor);
-        QVERIFY(!manager.showWindow(QVariant::fromValue(child)));
-        QVERIFY(!child->isInitialized());
+        WindowManager manager;
+        QVERIFY(manager.showWindow(QVariant::fromValue(child)));
+        QVERIFY(child->isActive() && manager.windowFor(child));
+        QCOMPARE(child->parentViewModel(), &conductor);
+        manager.releaseWindows();
+        QCOMPARE(child->parentViewModel(), &conductor);
+    }
+
+    void normalWindowRejectsWithoutActivating() {
+        WindowManager manager;
+        QVERIFY(!manager.showWindow({}));
+        QVERIFY(!manager.showWindow(QVariant::fromValue(QStringLiteral("无效类型"))));
         WindowProbe vm;
         QVERIFY(manager.showWindow(QVariant::fromValue(&vm)));
         WindowProbe second;
@@ -335,6 +342,7 @@ private slots:
             QCOMPARE(window->geometry(), *options.geometry);
             QVERIFY(window->flags().testFlag(Qt::FramelessWindowHint));
             QVERIFY(!window->parent() && !window->transientParent());
+            QCOMPARE(window->modality(), Qt::NonModal);
         };
         QVERIFY(manager.showWindow(QVariant::fromValue(&first), options));
         QVERIFY(manager.showWindow(QVariant::fromValue(&second), options));
@@ -569,27 +577,40 @@ private slots:
         QCOMPARE(events, QStringList({"activate", "close"}));
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete); QVERIFY(!weak);
     }
-    void closeDuringActivation_data() { results_data(); }
-    void closeDuringActivation() {
+    void closeDuringActivationIsIgnored_data() {
+        QTest::addColumn<int>("decision");
+        QTest::addColumn<bool>("nativeClose");
+        QTest::newRow("接受后标题栏关闭") << 1 << true;
+        QTest::newRow("取消后标题栏关闭") << 0 << true;
+        QTest::newRow("空结果后标题栏关闭") << -1 << true;
+        QTest::newRow("取消后主动接受") << 0 << false;
+    }
+    void closeDuringActivationIsIgnored() {
         QFETCH(int, decision);
+        QFETCH(bool, nativeClose);
         WindowProbe ownerModel;
+        QObject requester;
+        int checks = 0;
         WindowManager manager;
         auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
-        QObject requester;
         auto vm = std::make_unique<DialogProbe>();
         QPointer<DialogProbe> probe = vm.get();
-        int checks = 0;
         vm->checkCounter = &checks;
         const DialogResult result = decision < 0 ? DialogResult{} : DialogResult(decision == 1);
-        vm->activationAction = [probe, result] {
-            probe->tryClose(result);
-            probe->tryClose(!result.value_or(false)); // 已关联窗口，仍保留首次关闭事件的结果。
-        };
+        vm->activationAction = [probe, result] { probe->tryClose(result); };
         QSignalSpy closed(probe, &ScreenViewModel::deactivated);
         auto future = manager.showDialogAsync(std::move(vm), &requester);
+        // 处理排队的守卫检查，确认激活期间的请求没有被推迟执行。
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        QCOMPARE(checks, 0);
+        QCOMPARE(closed.count(), 0);
         QVERIFY(manager.busy() && !future.isFinished());
+        auto *window = dialogWindow(owner);
+        QVERIFY(window && window->isVisible() && probe && probe->isActive());
+        if (nativeClose) window->close();
+        else probe->tryClose(true);
         QTRY_VERIFY(future.isFinished());
-        QCOMPARE(future.result(), result);
+        QCOMPARE(future.result(), nativeClose ? DialogResult{} : DialogResult(true));
         QCOMPARE(closed.count(), 1);
         QCOMPARE(checks, 1);
         QVERIFY(!manager.busy() && !dialogWindow(owner));
@@ -791,6 +812,64 @@ private slots:
         QCOMPARE(events, QStringList({"activate", "close"})); QCOMPARE(attempted.count(), 1);
         QVERIFY(!manager.busy() && !dialogWindow(owner));
     }
+    void requesterDestroyedDuringDialogActivation() {
+        WindowProbe root;
+        WindowManager manager;
+        auto *owner = showManagedWindow(manager, &root); QVERIFY(owner);
+        auto requester = std::make_unique<QObject>();
+        auto vm = std::make_unique<DialogProbe>();
+        QPointer<DialogProbe> probe = vm.get();
+        QSignalSpy busy(&manager, &IWindowManager::busyChanged);
+        QSignalSpy closed(probe, &ScreenViewModel::deactivated);
+        vm->activationAction = [&] {
+            requester.reset();
+            // 启动栈内先标记关闭，等激活钩子退出后再销毁 View 和停用 VM。
+            QVERIFY(manager.busy() && !manager.currentDialog());
+            QVERIFY(dialogWindow(owner) && probe->isActive());
+            QCOMPARE(closed.count(), 0);
+        };
+        auto future = manager.showDialogAsync(std::move(vm), requester.get());
+        QVERIFY(future.isFinished());
+        QCOMPARE(future.result(), DialogResult{});
+        QCOMPARE(future.resultCount(), 1);
+        QCOMPARE(closed.count(), 1);
+        QCOMPARE(busy.count(), 2);
+        QVERIFY(!manager.busy() && !dialogWindow(owner));
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(!probe);
+    }
+
+    void futureContinuationCanOpenNextDialog() {
+        WindowProbe root;
+        QObject requester;
+        QFuture<DialogResult> second;
+        WindowManager manager;
+        auto *owner = showManagedWindow(manager, &root); QVERIFY(owner);
+        auto vm = std::make_unique<DialogProbe>();
+        auto *firstModel = vm.get();
+        auto first = manager.showDialogAsync(std::move(vm), &requester);
+        connect(firstModel, &ScreenViewModel::attemptingDeactivation, &manager, [&, owner, first](bool close) {
+            QVERIFY(close && manager.busy() && !manager.currentDialog());
+            QVERIFY(!dialogWindow(owner) && !first.isFinished());
+        });
+        auto continuation = first.then(QtFuture::Launch::Sync, [&](DialogResult result) {
+            QCOMPARE(result, DialogResult(true));
+            QVERIFY(!manager.busy() && !manager.currentDialog());
+            second = manager.showDialogAsync(std::make_unique<DialogProbe>(), &requester);
+        });
+        firstModel->tryClose(true);
+        QTRY_VERIFY(continuation.isFinished());
+        QCoreApplication::processEvents();
+        QVERIFY(manager.busy() && !second.isFinished());
+        auto *next = qobject_cast<ScreenViewModel *>(manager.currentDialog());
+        QVERIFY(next && dialogWindow(owner));
+        next->tryClose(false);
+        QTRY_VERIFY(second.isFinished());
+        QCOMPARE(second.result(), DialogResult(false));
+        QCOMPARE(first.resultCount(), 1);
+        QCOMPARE(second.resultCount(), 1);
+    }
+
     void nestedDialogIsBusy() {
         WindowProbe ownerModel;
         WindowManager manager;

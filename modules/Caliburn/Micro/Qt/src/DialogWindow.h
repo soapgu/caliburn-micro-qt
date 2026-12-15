@@ -18,7 +18,7 @@ public:
     void loadView(QQmlEngine *engine, QObject *model,
                   const std::optional<QString> &context = std::nullopt);
     QQuickItem *viewItem() const;
-    QSize preferredSize() const;
+    void positionOnOwner(const QQuickWindow &owner);
 
 signals:
     void dismissRequested();
@@ -28,6 +28,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    QSize preferredSize() const;
     void updateContentGeometry();
     const QColor m_backgroundColor;
     QPointer<QQuickItem> m_host;

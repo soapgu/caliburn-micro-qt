@@ -6,6 +6,7 @@
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickItem>
+#include <QScreen>
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
@@ -83,6 +84,17 @@ QSize DialogWindow::preferredSize() const
     const auto *view = viewItem();
     return QSize(qRound(view && view->implicitWidth() > 0 ? view->implicitWidth() : 360) + 2 * contentMargin,
                  qRound(view && view->implicitHeight() > 0 ? view->implicitHeight() : 220) + 2 * contentMargin);
+}
+
+void DialogWindow::positionOnOwner(const QQuickWindow &owner)
+{
+    const auto area = screen()->availableGeometry();
+    const auto preferred = preferredSize();
+    resize(std::clamp(preferred.width(), 1, area.width()),
+           std::clamp(preferred.height(), 1, area.height()));
+    const auto center = owner.geometry().center();
+    setPosition(std::clamp(center.x() - width() / 2, area.left(), area.right() - width() + 1),
+                std::clamp(center.y() - height() / 2, area.top(), area.bottom() - height() + 1));
 }
 
 void DialogWindow::updateContentGeometry()

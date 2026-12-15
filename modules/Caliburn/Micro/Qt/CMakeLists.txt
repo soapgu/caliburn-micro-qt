@@ -30,6 +30,8 @@ qt_add_qml_module(CaliburnMicroQt
         include/CaliburnMicroQt/DialogOptions.h
         src/DialogWindow.h
         src/DialogWindow.cpp
+        src/DialogSession.h
+        src/DialogSession.cpp
         include/CaliburnMicroQt/IDeactivate.h
         include/CaliburnMicroQt/ScreenExtensions.h
         include/CaliburnMicroQt/IParent.h
@@ -65,6 +67,8 @@ qt_add_qml_module(CaliburnMicroQt
         include/CaliburnMicroQt/WindowManager.h
         include/CaliburnMicroQt/ConfirmationRequest.h
         include/CaliburnMicroQt/ConfirmActionViewModel.h
+        src/ManagedWindow.h
+        src/ManagedWindow.cpp
         src/WindowManager.cpp
         src/ConfirmActionViewModel.cpp
     QML_FILES qml/ViewHost.qml qml/ConfirmActionView.qml

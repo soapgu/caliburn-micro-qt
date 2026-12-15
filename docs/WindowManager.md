@@ -22,9 +22,32 @@ IWindowManager 是抽象 QObject 服务，WindowManager 提供具体实现，均
 
 true 表示接受，false 表示明确取消；空值表示 Escape、标题栏关闭、无结果 tryClose 或强制取消。无效参数通过 Future 交付 std::invalid_argument；忙、所属窗口不可用、映射或展示失败交付 std::runtime_error。激活与关闭生命周期异常通过 Future 交付。调用方应使用带 QObject 上下文的 then/onFailed，不在 GUI 线程阻塞等待；QFuture.cancel 不作为关闭窗口的协议。
 
+## 窗口服务的内部结构
+
+应用通常共享一个 `WindowManager`。服务登记一个主窗、多个辅助窗和至多一个弹窗会话，协调主窗关闭与两阶段退出。以下类型都在框架的 `src` 目录中，应用继续通过 `IWindowManager` 调用窗口服务。
+
+| 私有类型 | 生命周期与职责 |
+|---|---|
+| `ManagedWindow` | 每个普通窗口对应一个实例。独占 QML 引擎和关闭桥接，借用调用方的模型。 |
+| `DialogSession` | 每次弹窗请求对应一个会话。负责校验、模型接管、关闭和异常处理、焦点恢复及 Future 交付。 |
+| `DialogWindow` | 承载弹窗业务 View，处理外观、内容布局、屏幕范围内的居中定位和 Escape。 |
+| `WindowConductor`、`WindowViewBinding` | 普通窗口和弹窗共用的关闭桥接及 Screen 弱关联。 |
+
+### 普通窗口创建与释放
+
+`ManagedWindow::create()` 加载并配置隐藏的 QML 窗口。主窗创建成功后，服务先关联主窗和引擎，再调用 `activateAndShow()` 建立关闭桥接、创建原生资源、激活模型并显示窗口。因此根模型可以在激活钩子里打开弹窗。任一步骤失败时，服务撤销该窗口的登记并释放已创建的资源。
+
+普通窗口实际关闭时先处理模型关闭，再由服务协调其他窗口并发送 `windowClosed`。强制释放时，服务先移除登记，随后由 `ManagedWindow` 析构解除桥接、销毁引擎和 View，最后对尚未尝试关闭的模型执行收尾。
+
+### 弹窗会话状态
+
+正常流程为 `Starting → Active → Closing → Finishing → Finished`。启动期间取消或加载失败时跳过 `Active`，等启动调用栈退出后处理关闭。守卫等待或拒绝期间保持 `Active`，原请求仍可继续。
+
+会话在 `Finishing` 阶段断开连接、销毁 View、关闭模型并安排延迟删除。此时 `busy` 仍为真，`currentDialog` 已为空。清理完成后服务将会话移入局部变量，先发出 `currentDialogChanged` 和 `busyChanged`，再由旧会话完成 Promise。Future 的同步续接可以直接发起下一次请求。
+
 ## 可选能力与主动关闭
 
-窗口分别查询 IActivate、IDeactivate、IGuardClose、IChild：缺少激活或停用接口时跳过生命周期，缺少守卫时默认允许关闭，缺少 IChild 时不维护逻辑 Parent。QObject 父关系仍单独决定所有权。
+普通窗口和弹窗均按需查询 IActivate、IDeactivate 和 IGuardClose。缺少激活或停用接口时跳过生命周期，缺少守卫时默认允许关闭。只有弹窗接管模型时才检查 IChild 的逻辑 Parent。QObject 父关系仍单独决定所有权。
 
 窗口通过 IDeactivate 的带 QObject 上下文订阅方法接收尝试停用和完成通知。deactivated(true) 反向关闭窗口，deactivated(false) 不关窗；尝试关闭后不自动重试生命周期，即使钩子抛异常。
 
@@ -32,13 +55,13 @@ Screen.tryClose(result) 优先委托逻辑 Parent Conductor，否则通过内部
 
 ## 普通窗口职责与所有权
 
-showWindow 借用一个同线程、无逻辑 Parent 的 QObject，参数以 `QVariant::fromValue(具体类型指针)` 构造，保留具体类型供 QML required 属性注入。调用方持有 VM，服务设置 CppOwnership 并管理窗口资源；不会删除或接管普通窗口 VM。Bootstrapper 的 displayRootView 只委托此入口并记录结果。
+showWindow 借用与服务同线程的 QObject，不检查或修改模型的逻辑 Parent。参数以 `QVariant::fromValue(具体类型指针)` 构造，保留具体类型供 QML required 属性注入。调用方持有 VM，服务设置 CppOwnership 并管理窗口资源；不会删除或接管普通窗口 VM。Bootstrapper 的 displayRootView 只委托此入口并记录结果。
 
-单服务支持一个主窗和多个辅助窗。WindowOptions.role 默认为 WindowRole::Primary，重复主窗、弹窗请求未结束或 VM 已关联窗口时拒绝。WindowRole::Auxiliary 要求已有可用主窗；辅助窗独立创建引擎、桥接和原生窗口，不设置 parent/transientParent，不作为弹窗所属窗口。仅接纳本地或 qrc 映射，普通 View 必须直接为 QQuickWindow，不包装 Item。服务创建 QQmlApplicationEngine、注入 typed 模型和初始 visible=false、加载并校验 View、登记所属窗口并建立关闭桥接，然后调用 create() 创建隐藏的原生窗口资源，再激活模型，最后显式 show。普通窗口不占用 busy/currentDialog；根激活钩子中可以使用已关联的所属窗口打开弹窗。
+单服务支持一个主窗和多个辅助窗。WindowOptions.role 默认为 WindowRole::Primary，重复主窗、弹窗请求未结束或 VM 已关联窗口时拒绝。WindowRole::Auxiliary 要求已有可用主窗；辅助窗独立创建引擎、桥接和原生窗口，不作为弹窗所属窗口。仅接纳本地或 qrc 映射，普通 View 必须直接为 QQuickWindow，不包装 Item。服务创建 QQmlApplicationEngine、注入 typed 模型和初始 visible=false、加载并校验 View、登记所属窗口并建立关闭桥接，然后调用 create() 创建隐藏的原生窗口资源，再激活模型，最后显式 show。普通窗口不占用 busy/currentDialog；根激活钩子中可以使用已关联的所属窗口打开弹窗。
 
 参数、映射和加载失败诊断后返回 false；加载失败不激活模型，立即释放部分创建资源，服务可再次显示。激活异常先解除桥接并销毁 View，再对已经进入展示生命周期的模型执行一次关闭收尾，原异常继续传播。实际普通窗口关闭后的停用由服务执行，已尝试关闭的生命周期不重复；关闭异常在 Qt 回调中捕获并发出 windowCleanupFailed，Bootstrapper 据此保留失败退出码。
 
-主窗成功关闭后，强制清理辅助窗和在途弹窗，不再询问辅助窗守卫；主窗、View 与引擎保留到显式释放，供应用 onExit 使用。辅助窗成功关闭仅收尾自身，排队释放其 View/引擎，不影响主窗或其他辅助窗，也不自动重建。窗口关闭生命周期执行后发送 windowClosed(viewModel)，VM 若在钩子中销毁则参数为空。强制销毁/退出释放不发送此正常关闭信号。调用方须让借用 VM 活到资源释放；VM 或窗口意外销毁时，在当前析构栈退出后排队清理剩余自建资源，旧清理随旧桥接销毁而取消。服务不保留对 Bootstrapper、根工厂或业务类型的依赖。
+主窗成功关闭后，强制清理辅助窗和在途弹窗，不再询问辅助窗守卫；主窗、View 与引擎保留到显式释放，供应用 onExit 使用。辅助窗成功关闭仅收尾自身，排队释放其 View/引擎，不影响主窗或其他辅助窗，也不自动重建。窗口关闭生命周期执行后发送 windowClosed(viewModel)，VM 若在钩子中销毁则参数为空。强制销毁/退出释放不发送此正常关闭信号。调用方须让借用 VM 活到资源释放；VM 或窗口意外销毁时，在当前析构栈退出后排队清理剩余自建资源，旧清理随对应的 `ManagedWindow` 销毁而取消。服务不保留对 Bootstrapper、根工厂或业务类型的依赖。
 
 WindowManager 同时实现独立的 `IWindowManagerLifecycle` 接口，提供两阶段清理：
 
@@ -69,7 +92,7 @@ auto *lifecycle = qobject_cast<IWindowManagerLifecycle *>(service); // service �
 
 WindowOptions 定义在公开头文件 WindowOptions.h：role 默认为 Primary；screen 是 QPointer<QScreen> 弱引用；geometry、flags、visibility 为可选覆盖；activateOnShow 默认 false。未指定的配置沿用 QML/Qt 行为。几何使用虚拟桌面逻辑坐标，setScreen 本身不会自动移动窗口。
 
-服务在创建原生资源前应用屏幕、flags 和几何，在激活后应用显示状态并按需请求激活。辅助窗固定为独立非模态顶层窗口。框架不内置四屏尺寸、X11 flags 或 DPI 策略，这些由应用决定。
+服务在创建原生资源前应用屏幕、flags 和几何，在激活后应用显示状态并按需请求激活。主窗和辅助窗采用相同的创建与展示流程。未显式配置时，顶层窗口默认无父窗口和临时父窗口，模态属性为 `Qt::NonModal`。框架不会根据窗口角色覆盖 `parent`、`transientParent` 或 `modality`。窗口角色仅决定服务内的管理关系和关闭行为。框架不内置四屏尺寸、X11 flags 或 DPI 策略，这些由应用决定。
 
 windowFor 在服务线程返回借用的 QQuickWindow*；VM 未关联或调用线程错误时返回 nullptr。调用方使用 QPointer 观察失效，仅在启动诊断/测试层读取几何、连接渲染信号，业务 VM 继续使用 tryClose。公开配置类型依赖 QtGui，框架 CMake 目标公开传递 Qt6::Gui。
 
@@ -95,7 +118,7 @@ auto future = windows->showDialogAsync(std::move(dialog), this, options);
 
 ## 内部窗口关联
 
-`showWindow`、`showDialogAsync` 是公开展示入口。showWindow 在主窗加载后自动关联弹窗所属窗口、其 QML 引擎及后备焦点，不向业务内容树或 Overlay 插入宿主。
+`showWindow`、`showDialogAsync` 是公开展示入口。showWindow 在主窗加载后自动关联弹窗所属窗口及其 QML 引擎，以主窗 contentItem 作为后备焦点，不向业务内容树或 Overlay 插入宿主。
 
 `attachToWindow`、`detachFromWindow` 为 private，只供 WindowManager 内部建立和解除关联；不支持外部窗口手动接入，也不支持在普通窗口继续显示时由调用方单独解除弹窗关联。窗口资源及其关联状态由同一服务维护。
 
@@ -107,7 +130,9 @@ auto future = windows->showDialogAsync(std::move(dialog), this, options);
 
 每次请求由 C++ 创建私有 DialogWindow（QQuickWindow）与新的业务 View，不再加载 DialogWindow.qml；沿用所属窗口的 QML 引擎、ViewLocator 和 ViewHost，业务 View 仍须以 Item 为根并声明匹配的 typed viewModel。缺失资源、非 Item、语法错误或注入不匹配均结束请求并交付异常。初始窗口尺寸取业务 View 隐式尺寸（未提供时回退为 360 × 220）加四周各 20 像素内容边距，并限制在所属屏幕可用区域内；内容随窗口缩放。窗口背景跟随应用窗口调色板。
 
-弹窗 VM 的 tryClose(result)、Escape 和标题栏关闭都经私有 WindowConductor 调用 canClose。原关闭事件立即拒绝，排队检查许可；许可通过后恢复关闭，跳过本桥接的重复询问，原有 QML onClosing 仍可拒绝。
+弹窗 VM 在初始化或激活钩子中调用 `tryClose(result)` 会被忽略，不询问守卫、不保留结果，也不会在显示后补执行。请求者销毁、服务退出和激活异常仍触发清理。
+
+弹窗显示后，VM 的 tryClose(result)、Escape 和标题栏关闭都经私有 WindowConductor 调用 canClose。原关闭事件立即拒绝，排队检查许可；许可通过后恢复关闭，跳过本桥接的重复询问，原有 QML onClosing 仍可拒绝。
 
 等待及提交期间重复关闭不重新检查、不覆盖首次结果。守卫拒绝、抛异常或 QML 拒绝时保留窗口和 VM、丢弃本次结果，Future 保持未完成；以后可重新请求关闭。守卫异常在 Qt 边界记录。守卫按主线程回调一次的现有契约执行，不增加通用请求队列或代次协调。
 
@@ -117,7 +142,7 @@ auto future = windows->showDialogAsync(std::move(dialog), this, options);
 
 showDialogAsync 按值消费 unique_ptr，拒绝时同样回收候选。只接纳无 QObject 父对象且与服务同线程的 QObject；实现 IChild 时要求无逻辑 Parent，实现 IActivate 时要求未激活；请求者须非空且同线程。错误线程候选通过 deleteLater 在所属线程回收，调用方负责其事件循环和寿命。
 
-接纳后由 WindowManager 的 QObject 父树持有 VM，设置 CppOwnership，逻辑 Parent 保持为空。先装配内部窗口与业务 View，设置所属关系、尺寸、关闭桥接并创建隐藏的原生资源，再调用可选 IActivate，最后显示；Screen 首次初始化由 activate 完成。窗口同样由服务持有，transientParent 仅表达所属关系。确认 VM 通过 QPointer 借用服务，避免 shared_ptr 环。
+接纳后由 WindowManager 的 QObject 父树持有 VM，设置 CppOwnership，逻辑 Parent 保持为空。先装配内部窗口与业务 View，设置所属关系、尺寸和关闭桥接，再调用可选 IActivate。激活结束后才创建原生窗口资源并显示。Screen 首次初始化由 activate 完成。窗口同样由服务持有，transientParent 仅表达所属关系。确认 VM 通过 QPointer 借用服务，避免 shared_ptr 环。
 
 实际关闭成功后先断开桥接并释放窗口父树，同步卸载、销毁 View/Loader；再执行一次 VM 关闭生命周期、安排 VM deleteLater，最后完成 Future。整个清理过程保持 busy。请求者销毁、解除关联、窗口/引擎失效及服务析构直接清理，不等待许可。VM 意外销毁时先完成其销毁通知，再结束窗口与 Future，不调用失效对象生命周期。外部直接销毁窗口时，等待窗口及子 View 析构完成后再执行 VM 生命周期。迟到许可通过桥接 QPointer 检查，不访问已销毁对象。
 

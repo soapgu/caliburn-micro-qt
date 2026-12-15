@@ -3,12 +3,16 @@
 #include <CaliburnMicroQt/IWindowManager.h>
 #include <CaliburnMicroQt/IWindowManagerLifecycle.h>
 #include <QPointer>
-#include <QPromise>
 #include <vector>
+
+namespace WindowDetail {
+class ManagedWindow;
+class DialogSession;
+}
 
 class QQmlEngine;
 class QQuickWindow;
-class QQuickItem;
+
 class WindowManager : public IWindowManager, public IWindowManagerLifecycle
 {
     Q_OBJECT
@@ -38,28 +42,26 @@ signals:
     // 普通窗口关闭生命周期异常已捕获；应用可据此保留失败退出码。
     void windowCleanupFailed();
 private:
-    // 登记独立模态窗口的所属窗口、引擎和后备焦点，不修改业务内容树。
-    [[nodiscard]] bool attachToWindow(QQuickWindow *window, QQuickItem *fallbackFocusItem = nullptr);
-    // 强制结束当前弹窗并解除所属窗口关联。
-    void detachFromWindow();
-    struct ManagedWindow;
-    std::unique_ptr<ManagedWindow> m_managedWindow;
-    std::vector<std::unique_ptr<ManagedWindow>> m_auxiliaryWindows;
-    void closeManagedWindow(ManagedWindow *managed) noexcept;
+    using ManagedWindow = WindowDetail::ManagedWindow;
+    using DialogSession = WindowDetail::DialogSession;
+
+    ManagedWindow *findWindow(QObject *model) const;
+    void managedWindowClosed(ManagedWindow *managed);
     void releaseManagedWindow(ManagedWindow *managed);
     void releaseAuxiliaryWindows();
-    void managedWindowClosed(ManagedWindow *managed);
-    bool m_releasing = false;
-    struct Request;
-    void complete(DialogResult result, std::exception_ptr error = {});
-    void finish(bool restoreFocus = false);
+
+    [[nodiscard]] bool attachToWindow(QQuickWindow *window);
+    void detachFromWindow();
+    void finishDialog();
+
+    std::unique_ptr<ManagedWindow> m_managedWindow;
+    std::vector<std::unique_ptr<ManagedWindow>> m_auxiliaryWindows;
+    std::unique_ptr<DialogSession> m_dialogSession;
+    // 弹窗借用主窗口及其引擎，退出准备阶段即解除关联。
     QPointer<QQuickWindow> m_window;
-    QPointer<QQmlEngine> m_engine; // 借用所属窗口引擎；自建引擎归 ManagedWindow。
-    QPointer<QQuickItem> m_fallbackFocus;
+    QPointer<QQmlEngine> m_engine;
     QMetaObject::Connection m_engineDestroyed;
     QMetaObject::Connection m_windowDestroyed;
-    std::unique_ptr<Request> m_request;
-    bool m_finishing = false;
-    bool m_starting = false;
+    bool m_releasing = false;
     bool m_destroying = false;
 };
