@@ -1,5 +1,4 @@
 #include "FrameworkLog.h"
-#include "ViewModelLifetime.h"
 #include <CaliburnMicroQt/ConductorCollectionOneActiveBase.h>
 #include <CaliburnMicroQt/ScreenExtensions.h>
 #include <utility>
@@ -23,26 +22,7 @@ QVariantList ConductorCollectionOneActiveBase::items() const
 
 bool ConductorCollectionOneActiveBase::validateItemChange(QObject *item) const
 {
-    if (!acceptsItem(item)) return false;
-    if (item->parent() || item->thread() != thread()) {
-        qCWarning(FrameworkLog::conductor, "Collection.OneActive: adopted item must have no QObject parent and belong to the conductor thread");
-        return false;
-    }
-    for (auto *ancestor = static_cast<const QObject *>(this); ancestor; ancestor = ancestor->parent()) {
-        if (ancestor == item) {
-            qCWarning(FrameworkLog::conductor, "Collection.OneActive: cannot adopt itself or an ancestor");
-            return false;
-        }
-    }
-    if (auto *activator = qobject_cast<IActivate *>(item); activator && activator->isActive()) {
-        qCWarning(FrameworkLog::conductor, "Collection.OneActive: cannot adopt an active item");
-        return false;
-    }
-    if (hasLogicalParent(item)) {
-        qCWarning(FrameworkLog::conductor, "Collection.OneActive: cannot adopt an item with a logical parent");
-        return false;
-    }
-    return true;
+    return canAdopt(item, "Collection.OneActive");
 }
 
 void ConductorCollectionOneActiveBase::addMember(QObject *item)
@@ -79,8 +59,8 @@ void ConductorCollectionOneActiveBase::activateItem(QObject *item)
 {
     if (!acceptsItem(item)) { onActivationProcessed(item, false); return; }
     qCDebug(FrameworkLog::conductor).noquote() << "Activation requested:" << FrameworkLog::identity(this) << "item:" << FrameworkLog::identity(item);
-    // Qt 所有权边界：新对象由 unique_ptr 接管；待回收对象不能再次选择。
-    if (item && (ViewModelLifetime::isRetiring(item) || item->parent() != this)) {
+    // 一步激活时已完成接管，稍后由 ensureItem 将新对象加入集合。
+    if (item && !ownsItem(item)) {
         onActivationProcessed(item, false);
         return;
     }

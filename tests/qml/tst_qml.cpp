@@ -524,6 +524,37 @@ private slots:
         window->close();
     }
 
+    void activeItemAssignmentRequiresOwnership()
+    {
+        Conductor<>::Collection::OneActive pages;
+        pages.activateItem(std::make_unique<ViewModelBase>());
+        auto *first = pages.activeItem();
+        pages.activateItem(std::make_unique<ViewModelBase>());
+        auto *second = pages.activeItem();
+        ViewModelBase unregistered(&pages);
+        QQmlEngine engine;
+        useEmbeddedModules(engine);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQml
+            import Caliburn.Micro.Qt 1.0
+            QtObject {
+                required property ConductorCollectionOneActiveBase pages
+                property QtObject target
+                onTargetChanged: pages.activeItem = target
+            }
+        )", QUrl());
+        std::unique_ptr<QObject> observer(component.createWithInitialProperties({
+            {"pages", QVariant::fromValue(static_cast<ConductorCollectionOneActiveBase *>(&pages))}
+        }));
+        QVERIFY2(observer, qPrintable(component.errorString()));
+        QVERIFY(observer->setProperty("target", QVariant::fromValue(&unregistered)));
+        QCOMPARE(pages.activeItem(), second);
+        QCOMPARE(pages.items().size(), 2);
+        QVERIFY(observer->setProperty("target", QVariant::fromValue(first)));
+        QCOMPARE(pages.activeItem(), first);
+    }
+
     void collectionSnapshotBinding()
     {
         Conductor<>::Collection::OneActive conductor;

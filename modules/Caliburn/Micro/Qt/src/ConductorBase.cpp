@@ -3,9 +3,47 @@
 #include <QQmlEngine>
 #include <CaliburnMicroQt/ConductorBase.h>
 #include <CaliburnMicroQt/DefaultCloseStrategy.h>
+#include <CaliburnMicroQt/IActivate.h>
 #include <utility>
 
 ConductorBase::ConductorBase(QObject *parent) : ScreenViewModel(parent) {}
+
+bool ConductorBase::canAdopt(QObject *item, const char *source) const
+{
+    if (!item || !acceptsItem(item)) return false;
+    if (item->parent() || item->thread() != thread()) {
+        qCWarning(FrameworkLog::conductor, "%s: adopted item must have no QObject parent and belong to the conductor thread", source);
+        return false;
+    }
+    // 接管自身或祖先会在 QObject 父树中形成环。
+    for (const QObject *ancestor = this; ancestor; ancestor = ancestor->parent()) {
+        if (ancestor == item) {
+            qCWarning(FrameworkLog::conductor, "%s: cannot adopt itself or an ancestor", source);
+            return false;
+        }
+    }
+    // 等待 View 释放的成员可能已脱离父树，仍不能再次接管。
+    if (ViewModelLifetime::find(item)) {
+        qCWarning(FrameworkLog::conductor, "%s: cannot adopt an already managed or retiring item", source);
+        return false;
+    }
+    if (auto *activator = qobject_cast<IActivate *>(item); activator && activator->isActive()) {
+        qCWarning(FrameworkLog::conductor, "%s: cannot adopt an active item", source);
+        return false;
+    }
+    if (hasLogicalParent(item)) {
+        qCWarning(FrameworkLog::conductor, "%s: cannot adopt an item with a logical parent", source);
+        return false;
+    }
+    return true;
+}
+
+bool ConductorBase::ownsItem(QObject *item) const
+{
+    if (!item || item->parent() != this) return false;
+    const auto *lifetime = ViewModelLifetime::find(item);
+    return lifetime && lifetime->isOwnedBy(this);
+}
 
 void ConductorBase::takeOwnership(QObject *item)
 {

@@ -68,7 +68,15 @@ changeActiveItem(item, closePrevious) 按原版顺序执行：
 
 ## Collection.OneActive
 
-addItem(unique_ptr) 只添加成员和设置 Parent。选择新对象时先停用旧项，再由 ensureItem 添加新成员并设置 Parent，然后激活及提交选择。成员和选择通知是不同阶段，itemsChanged 观察者可能仍看到旧 ActiveItem。
+新页面可以一步添加并选择，无需先调用 `addItem()`。以返回 `std::unique_ptr<DetailViewModel>` 的工厂为例，按需要选择以下用法。
+
+| 目的 | 调用 | 效果 |
+|---|---|---|
+| 打开新页面 | `activateItem(m_detailFactory())` | 接管新对象并加入集合，父级活动时激活新页面 |
+| 预先添加 | `addItem(m_detailFactory())` | 返回是否成功接管，保留当前选择 |
+| 切换到已有页面 | `activateItem(existing)` | 传入已接管的有效裸指针，复用原对象 |
+
+一步添加并选择时，框架先接管新对象，再停用旧项。随后 `ensureItem()` 将新对象加入集合并设置逻辑 Parent，父级活动时激活新项，最后提交选择。`itemsChanged` 触发时，观察者仍可能看到旧的 `activeItem`。
 
 ensureItem(nullptr) 调用 determineNextItemToActivate：优先前一项，关闭/选择首项时若存在第二项则选第二项，否则为空。因此 activateItem(nullptr) 会尝试选择相邻项，不保证清空选择。determineNextItemToActivate 为受保护虚方法，应用可覆盖选择规则。
 
@@ -88,7 +96,11 @@ CM 3.2.0 的 ActiveItem getter 直接返回独立字段 activeItem，并不根�
 
 ## Qt 所有权与适配边界
 
-unique_ptr 接管仍校验父对象、线程、自身/祖先、IActivate 活动状态和逻辑 Parent。基础拒绝不移动所有权；单项通过校验后由守卫回调持有候选，许可拒绝或回调释放时回收。接管成功使用 QObject 父树与 CppOwnership。裸指针只接受本 Conductor 已拥有的对象，这是 C++ 内存管理边界。
+新对象通过 `unique_ptr` 交给 Conductor。接管前检查类型、QObject 父对象、线程、自身或祖先关系、已有生命周期登记、活动状态和逻辑 Parent。基础校验失败时，调用方仍持有原指针。单项通过基础校验后，关闭守卫的回调暂存候选对象，只有获得许可才正式接管。守卫拒绝或回调被释放时，框架回收候选对象。
+
+接管时，框架设置 QObject 父对象和 `CppOwnership`，并在 `ViewModelLifetime` 中登记接管者。裸指针激活要求 QObject 父对象与登记的接管者均为当前 Conductor，且对象尚未进入回收流程。如果对象实现了 `IChild`，单项 Conductor 还会检查它的逻辑 Parent 是否指向自己。手动 `setParent()` 无法建立或转移登记。新页面应直接交给 `activateItem(std::move(page))`，无需预先设置父对象。
+
+直接调用 `activateItem()`、通过 `IConductor` 激活或从 QML 写入 `activeItem` 都会执行归属校验。非空对象未通过校验时，框架发出 `activationProcessed(item, false)`，保留当前选择和集合。调用方须保证传入的裸指针仍然有效。
 
 Conductor 负责回收已接管且关闭退出管理的对象，包括单项替换、显式关闭、集合非当前项关闭、部分关闭和父级关闭。普通停用、集合内部切换及被守卫拒绝的关闭保留对象。独立 Screen 的 deactivate(true) 仍只执行生命周期，不自行删除。
 

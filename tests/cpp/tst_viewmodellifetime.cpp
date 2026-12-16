@@ -1,5 +1,6 @@
 #include <CaliburnMicroQt/Conductor.h>
 #include "ViewHostState.h"
+#include "ViewModelLifetime.h"
 #include <QtTest>
 #include <memory>
 
@@ -19,6 +20,80 @@ class ViewModelLifetimeTests : public QObject
 {
     Q_OBJECT
 private slots:
+    void rawSelectionRequiresOwnership_data()
+    {
+        QTest::addColumn<bool>("collection");
+        QTest::newRow("single") << false;
+        QTest::newRow("collection") << true;
+    }
+
+    void rawSelectionRequiresOwnership()
+    {
+        QFETCH(bool, collection);
+        Conductor<> single, original;
+        Conductor<>::Collection::OneActive pages;
+        ConductorBaseWithActiveItem *owner = &single;
+        if (collection) owner = &pages;
+
+        // 旧成员已关闭但仍在父树中，等待延迟删除。
+        if (collection) pages.activateItem(std::make_unique<QObject>());
+        else single.activateItem(std::make_unique<QObject>());
+        QPointer<QObject> retiring = owner->activeItem();
+        owner->deactivateItem(retiring, true);
+        QVERIFY(retiring && retiring->parent() == owner && ViewModelLifetime::isRetiring(retiring));
+
+        // 保留一个活动页面，拒绝请求时不能触发切换或关闭。
+        if (collection) pages.activateItem(std::make_unique<ScreenViewModel>());
+        else single.activateItem(std::make_unique<ScreenViewModel>());
+        owner->activate();
+        auto *current = qobject_cast<ScreenViewModel *>(owner->activeItem());
+        QVERIFY(current && current->isActive());
+        QSignalSpy processed(owner, &ConductorBase::activationProcessed);
+        QSignalSpy changed(owner, &ConductorBaseWithActiveItem::activeItemChanged);
+        QSignalSpy items(&pages, &ConductorCollectionOneActiveBase::itemsChanged);
+
+        QObject plain(owner);
+        ScreenViewModel screen(owner);
+        original.activateItem(std::make_unique<QObject>());
+        auto *foreign = original.activeItem();
+        foreign->setParent(owner); // 改变 QObject 父对象不会转移接管记录。
+        auto *api = qobject_cast<IConductor *>(owner);
+        QVERIFY(api);
+        for (auto *candidate : QList<QObject *>{&plain, &screen, foreign, retiring.data()}) {
+            api->activateItem(candidate);
+            QCOMPARE(processed.count(), 1);
+            const auto result = processed.takeFirst();
+            QCOMPARE(result.at(0).value<QObject *>(), candidate);
+            QCOMPARE(result.at(1).toBool(), false);
+            QCOMPARE(owner->activeItem(), current);
+            QVERIFY(current->isActive());
+            QCOMPARE(owner->getChildren(), QList<QObject *>{current});
+            QCOMPARE(changed.count(), 0);
+            QCOMPARE(items.count(), 0);
+        }
+        QVERIFY(!ViewModelLifetime::find(&plain));
+        QVERIFY(!ViewModelLifetime::find(&screen));
+        QVERIFY(!screen.isInitialized() && !screen.parentViewModel());
+    }
+
+    void registeredCandidateKeepsCallerOwnership()
+    {
+        Conductor<> original, single;
+        Conductor<>::Collection::OneActive pages;
+        auto candidate = std::make_unique<QObject>();
+        // 模拟已登记、当前没有 QObject 父对象的候选，避免构造重复的拥有指针。
+        ViewModelLifetime::get(candidate.get())->watchOwner(&original);
+        auto *raw = candidate.get();
+        QTest::ignoreMessage(QtWarningMsg, "Conductor: cannot adopt an already managed or retiring item");
+        single.activateItem(std::move(candidate));
+        QCOMPARE(candidate.get(), raw);
+        QVERIFY(!single.activeItem());
+        QTest::ignoreMessage(QtWarningMsg, "Collection.OneActive: cannot adopt an already managed or retiring item");
+        QVERIFY(!pages.addItem(std::move(candidate)));
+        QCOMPARE(candidate.get(), raw);
+        QVERIFY(!candidate->parent() && pages.items().isEmpty());
+    }
+
     void multipleViewsAndEarlyOwnerDestruction_data()
     {
         QTest::addColumn<bool>("collection");

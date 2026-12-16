@@ -12,6 +12,7 @@ public:
     static ViewModelLifetime *find(QObject *model);
     static ViewModelLifetime *get(QObject *model);
     static bool isRetiring(QObject *model);
+    bool isOwnedBy(const QObject *owner) const { return owner && m_owner == owner && !m_retiring; }
     void watchOwner(QObject *owner);
     void retainView(QObject *view);
     void retire();

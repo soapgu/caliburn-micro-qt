@@ -106,9 +106,11 @@ ViewModelBase 自身仅提供构造函数、默认虚析构和 protected 模板�
 
 [Screen](docs/ScreenViewModel.md) 初始化一次、同步执行生命周期，提供只读逻辑 Parent。Screen 实现 IActivate、IDeactivate，两个 Conductor 通过共享 ScreenExtensions 按接口驱动子项生命周期；普通 VM 可独立实现其中一个或两个接口。普通 ViewModelBase 默认不实现 IChild；自行声明该接口的 VM 也能接入。QObject 父树负责所有权，逻辑 Parent 由 Conductor 独立维护。
 
-单项 `deactivateItem(item, false)` 清空选择并普通停用，保留 VM、Parent 和恢复资格；`activateItem(item)` 恢复原对象。切换新项关闭旧当前项，旧对象仍由 QObject 父树持有；`closeItem` 只处理当前项。已初始化单项父关闭只处理当前项并保留选择，集合父关闭清空成员但保留 ActiveItem；未初始化父关闭无操作；父普通停用仍保留选择。`getChildren()` 在单项只返回当前项，集合型返回全部成员，均为借用快照。详见 [Conductor](docs/Conductor.md)。
+Conductor 用 `unique_ptr` 接管新对象。集合型可以直接调用 `activateItem(std::move(page))` 添加并选择页面。需要先添加、稍后再显示时，先调用 `addItem(std::move(page))` 并检查返回值。基础校验失败时，调用方保留所有权。
 
-新项以类型化 unique_ptr 接管，校验 QObject 父对象、线程、自身或祖先、IActivate 活动状态及逻辑 Parent。基础校验拒绝不移动调用方所有权；通过后单项请求暂存候选，许可拒绝或回调释放时回收，通过时接管并设置父对象；对象使用 CppOwnership。单项裸指针入口可重新选择本 Conductor 接管过的有效旧对象；关闭生命周期不自动删除对象；裸指针入口只接受本 Conductor 已接管的有效对象。调用方保证主线程同步、转换不重入；受管 Screen 的 C++ tryClose 通过逻辑 Parent 委托 IConductor 关闭，根窗口请求通过双向关闭桥接处理。
+`activateItem(page)` 的裸指针重载只接受本 Conductor 已接管且尚未进入回收流程的对象。手动调用 `setParent()` 无法建立或转移接管关系。通过 QML 写入 `activeItem` 也遵循相同规则。
+
+单项 `deactivateItem(item, false)` 普通停用并清空选择，保留 VM 和逻辑 Parent，之后可用 `activateItem(item)` 恢复。单项切换会关闭并回收旧当前项，集合切换会保留旧成员。父级普通停用保留选择。已初始化的父级关闭时，单项关闭当前项并清空选择，集合关闭全部成员并清空集合与选择。未初始化的父级关闭无操作。`getChildren()` 返回借用快照，单项只包含当前项，集合包含全部成员。调用方须在主线程操作，并避免在切换期间重入。详见 [Conductor](docs/Conductor.md)。
 
 showWindow 接受保留具体模型指针类型的 QVariant，View 须以 QQuickWindow 为根；单服务管理一个主窗和多个独立辅助窗。showDialogAsync 接受自定义 QObject 模型，由 C++ 创建独立应用级模态窗口承载 Item View，并通过 QFuture / QPromise 交付一次结果；第三个可选参数 DialogOptions 仅设置原生 title，标题默认空字符串且与正文标题独立；末尾第四个可选参数 context 选择 View，默认 std::nullopt。弹窗统一属于主窗，单服务只允许一个当前弹窗，忙时拒绝新请求，请求者销毁时强制清理。DialogResult 为 `std::optional<bool>`：true 表示接受，false 表示明确取消，空值表示无决定关闭；忙和展示失败以异常交付。不使用嵌套事件循环，完整规则见 [WindowManager](docs/WindowManager.md)。
 

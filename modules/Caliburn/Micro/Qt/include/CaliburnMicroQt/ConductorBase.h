@@ -24,6 +24,8 @@ signals:
     void activationProcessed(QObject *item, bool success);
 
 protected:
+    bool canAdopt(QObject *item, const char *source) const;
+    bool ownsItem(QObject *item) const;
     void takeOwnership(QObject *item);
     void retireItem(QObject *item);
     void checkClose(const QList<QObject *> &items, CloseCallback continuation);
