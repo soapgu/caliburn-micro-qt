@@ -10,6 +10,7 @@
 #include <QQmlExtensionPlugin>
 #include <QQuickWindow>
 #include <QQuickStyle>
+#include <QScopeGuard>
 #include <QThread>
 #include <QTimer>
 #include <QtTest>
@@ -288,6 +289,55 @@ private slots:
         QQuickStyle::setStyle("Basic");
         qmlRegisterUncreatableType<ProviderRoot>("ProviderTests", 1, 0, "ProviderRoot", "由 C++ 创建");
     }
+    void idleBootstrapperMustNotHandleExit()
+    {
+        struct Idle final : BootstrapperBase {
+            using BootstrapperBase::BootstrapperBase;
+            int exits = 0;
+            bool configure() override { return false; }
+            void onExit() override { ++exits; }
+        };
+        auto &app = *qobject_cast<QGuiApplication *>(qApp);
+        Idle idle(app);
+        Observations state;
+        state.scenario = "success";
+        ProviderBootstrapper active(app, state);
+        QTimer::singleShot(3000, &active, [] { QCoreApplication::exit(99); });
+        QCOMPARE(active.run(), 0);
+        QCOMPARE(state.exits, 1);
+        QCOMPARE(idle.exits, 0);
+    }
+
+    void registrationMustEndWithConfigure()
+    {
+        struct TestProvider final : IInstanceProvider {
+            std::function<void()> onResolve;
+            std::shared_ptr<IWindowManager> windowManager() override {
+                onResolve();
+                return {};
+            }
+        };
+        struct Probe final : BootstrapperBase {
+            using BootstrapperBase::BootstrapperBase;
+            bool accepted = false;
+            bool resolved = false;
+            bool configure() override {
+                auto provider = std::make_shared<TestProvider>();
+                provider->onResolve = [this] {
+                    resolved = true;
+                    accepted = registerRootFactory<QObject>([](std::shared_ptr<IWindowManager>) {
+                        return std::make_unique<QObject>();
+                    });
+                };
+                return setInstanceProvider(provider);
+            }
+        };
+        Probe probe(*qobject_cast<QGuiApplication *>(qApp));
+        QCOMPARE(probe.run(), 1); // 此处刻意返回空服务，避免进入事件循环。
+        QVERIFY(probe.resolved);
+        QVERIFY(!probe.accepted);
+    }
+
     void bindingConflict() {
         Observations first, second;
         first.scenario = "success";
@@ -329,6 +379,7 @@ private slots:
     }
     void startup_data() {
         QTest::addColumn<QString>("scenario");
+        QTest::addColumn<bool>("quitPolicy");
         for (const char *name : {"success", "normalClose", "dialogIdentity", "legacy", "legacyNull", "legacyThrows",
                 "nullSet", "repeatSet", "configureFailure", "configureThrows", "serviceMissing", "serviceThrows", "missingLifecycle",
                 "serviceParent", "serviceThread", "subscriptionFailure", "subscriptionThrows", "rootMissing", "rootThrows",
@@ -337,13 +388,20 @@ private slots:
                 "activateThrows", "startupAfterDisplayThrows", "rootCloseThrows",
                 "exitThrows", "exitAndReleaseThrows", "retainedShowFailure", "retainedStartupFailure",
                 "retainedExitFailure", "recoverAfterRootFailure", "recoverAfterDisplayFailure", "recoverAfterExitFailure"})
-            QTest::newRow(name) << QString(name);
+            QTest::newRow(name) << QString(name) << true;
+        for (const char *name : {"success", "configureFailure", "startupAfterDisplayThrows", "releaseThrows"})
+            QTest::addRow("%sQuitDisabled", name) << QString(name) << false;
     }
     void startup() {
         QFETCH(QString, scenario);
         const QStringList successes{"success", "normalClose", "dialogIdentity", "legacy", "retained", "sequential"};
         auto *app = qobject_cast<QGuiApplication *>(qApp);
-        const bool quitPolicy = app->quitOnLastWindowClosed();
+        QFETCH(bool, quitPolicy);
+        const bool originalPolicy = app->quitOnLastWindowClosed();
+        const auto restorePolicy = qScopeGuard([app, originalPolicy] {
+            app->setQuitOnLastWindowClosed(originalPolicy);
+        });
+        app->setQuitOnLastWindowClosed(quitPolicy);
         auto run = [&](Observations &state) {
             auto bootstrapper = std::make_unique<ProviderBootstrapper>(*app, state);
             QVERIFY(!bootstrapper->install(std::make_shared<TestInstanceProvider>()));

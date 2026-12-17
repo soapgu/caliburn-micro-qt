@@ -96,7 +96,7 @@ target_link_libraries(CaliburnBootstrapperTests PRIVATE
 foreach(scenario IN ITEMS
     hiddenWindow retainedService success injectedService activationDialog explicitOptions emptyFactory duplicateFactory hostFailure configureQuery lateRegistration exitCode configureFailure missingFactory factoryException nullRoot
     missingMapping remoteView missingResource nonWindow noRoot ignoredLoadFailure
-    duplicateRoot exitException closeException startupException windowCloseException externalCloseException
+    duplicateRoot factoryReentry activationReentry exitException closeException startupException windowCloseException externalCloseException
 )
     add_test(NAME bootstrapper_${scenario}
         COMMAND CaliburnBootstrapperTests "startupAndCleanup:${scenario}")
@@ -275,7 +275,8 @@ foreach(scenario IN ITEMS success normalClose dialogIdentity legacy legacyNull l
         prepareThrows releaseThrows cleanupSignal exitCodeAndCleanup retained sequential
         activateThrows startupAfterDisplayThrows rootCloseThrows
         exitThrows exitAndReleaseThrows retainedShowFailure retainedStartupFailure retainedExitFailure
-        recoverAfterRootFailure recoverAfterDisplayFailure recoverAfterExitFailure)
+        recoverAfterRootFailure recoverAfterDisplayFailure recoverAfterExitFailure
+        successQuitDisabled configureFailureQuitDisabled startupAfterDisplayThrowsQuitDisabled releaseThrowsQuitDisabled)
     add_test(NAME bootstrapper_provider_${scenario}
         COMMAND CaliburnBootstrapperProviderTests "startup:${scenario}")
     set_tests_properties(bootstrapper_provider_${scenario} PROPERTIES
@@ -288,7 +289,7 @@ target_link_libraries(CaliburnIoCTests PRIVATE Caliburn::MicroQt Qt6::Test)
 add_test(NAME ioc COMMAND CaliburnIoCTests)
 set_tests_properties(ioc PROPERTIES TIMEOUT 30)
 
-foreach(scenario IN ITEMS bindingConflict noProviderDoesNotBind)
+foreach(scenario IN ITEMS bindingConflict noProviderDoesNotBind idleBootstrapperMustNotHandleExit registrationMustEndWithConfigure)
     add_test(NAME bootstrapper_provider_${scenario} COMMAND CaliburnBootstrapperProviderTests "${scenario}")
     set_tests_properties(bootstrapper_provider_${scenario} PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)

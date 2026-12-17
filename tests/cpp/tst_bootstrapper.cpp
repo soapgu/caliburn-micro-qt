@@ -159,12 +159,14 @@ protected:
         const bool displayed = m_scenario == "explicitOptions"
             ? displayRootViewFor<ShellViewModel>(RootViewOptions{})
             : displayRootViewFor<ShellViewModel>();
+        if (m_scenario == "factoryReentry" || m_scenario == "activationReentry")
+            QVERIFY(!displayed);
         if (m_scenario == "ignoredLoadFailure")
             return;
         if (!displayed)
             return;
         if (m_scenario == "duplicateRoot") {
-            (void)displayRootViewFor<ShellViewModel>();
+            QVERIFY(!displayRootViewFor<ShellViewModel>());
             return;
         }
 
@@ -214,6 +216,8 @@ protected:
         m_observation.exitBeforeReturn = !m_observation.exitReturned;
         m_observation.order << "exit";
         m_observation.aliveAtExit = bool(m_observation.shell); // 根对象在 onExit 时仍有效，Home 可已延迟释放。
+        if (m_scenario == "duplicateRoot" || m_scenario == "activationReentry")
+            QVERIFY(m_windows->windowFor(m_observation.shell));
         if (m_observation.window)
             QCOMPARE(m_windows->windowFor(m_observation.shell), m_observation.window.data());
         m_observation.activeAtExit = m_observation.shell && m_observation.shell->isActive();
@@ -248,6 +252,8 @@ private:
     {
         ++m_observation.factoryCalls;
         m_observation.order << "factory";
+        if (m_scenario == "factoryReentry" && m_observation.factoryCalls == 1)
+            attemptNestedDisplay();
         if (m_scenario == "factoryException")
             throw std::runtime_error("测试工厂异常");
         if (m_scenario == "nullRoot")
@@ -264,12 +270,21 @@ private:
         connect(shell.get(), &QObject::destroyed, this, [this] { m_observation.order << "shell.destroy"; });
         connect(shell->home(), &QObject::destroyed, this, [this] { m_observation.order << "home.destroy"; });
         connect(shell.get(), &ScreenViewModel::isActiveChanged, this, [this] {
+            if (m_observation.shell->isActive() && m_scenario == "activationReentry"
+                    && m_observation.factoryCalls == 1)
+                attemptNestedDisplay();
             if (!m_observation.shell->isActive()) {
                 ++m_observation.closeCalls;
                 m_observation.order << "close";
             }
         });
         return shell;
+    }
+
+    void attemptNestedDisplay()
+    {
+        m_observation.order << "nestedDisplay";
+        QVERIFY(!displayRootViewFor<ShellViewModel>());
     }
 
     QPointer<WindowManager> m_windows;
@@ -385,6 +400,8 @@ private slots:
         QTest::newRow("noRoot") << QString("noRoot") << 1 << false << 0 << 0 << false;
         QTest::newRow("ignoredLoadFailure") << QString("ignoredLoadFailure") << 1 << false << 1 << 0 << true;
         QTest::newRow("duplicateRoot") << QString("duplicateRoot") << 1 << false << 1 << 1 << true;
+        QTest::newRow("factoryReentry") << QString("factoryReentry") << 1 << false << 1 << 0 << true;
+        QTest::newRow("activationReentry") << QString("activationReentry") << 1 << false << 1 << 1 << true;
         QTest::newRow("exitException") << QString("exitException") << 1 << true << 1 << 1 << true;
         QTest::newRow("closeException") << QString("closeException") << 1 << true << 1 << 1 << true;
         QTest::newRow("startupException") << QString("startupException") << 1 << false << 0 << 0 << false;
@@ -408,6 +425,8 @@ private slots:
             QCOMPARE(bootstrapper.run(), exitCode);
             QCOMPARE(observation.loopEntered, entersLoop);
             QCOMPARE(observation.factoryCalls, factoryCalls);
+            if (scenario == "factoryReentry" || scenario == "activationReentry")
+                QCOMPARE(observation.order.count("nestedDisplay"), 1);
             QCOMPARE(observation.closeCalls, closeCalls);
             QCOMPARE(observation.closeHookCalls, int(scenario == "closeException" || scenario == "windowCloseException"
                                                    || scenario == "externalCloseException"));
