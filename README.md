@@ -313,6 +313,19 @@ cmake --build build
 
 QML 测试使用 offscreen/software；CI 不替代 Cocoa 人工窗口操作或麒麟验收。Qt 安装缓存用于减少重复下载，测试报告及配置日志保存 7 天，可在每次运行的附件中下载。工作流文件位于 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
 
+## 1.3 版本发布
+
+本次发布统一了窗口、页面与根模型的生命周期管理。CMake 项目版本为 `1.3.0`，QML 导入仍为 `Caliburn.Micro.Qt 1.0`。已有的应用启动、IoC 和窗口服务接口保持不变。
+
+### 从 v1.2.0 升级
+
+将 FetchContent 的 `GIT_TAG` 设为 `v1.3.0`，重新配置并完整编译应用及其依赖。框架类的私有布局发生变化，请勿混用新旧版本的目标文件。
+
+- **弹窗关闭**。弹窗模型在 `onInitialize()` 或 `onActivate()` 中调用 `tryClose(result)` 时，关闭请求及结果会被忽略，显示后也不会补执行。请在打开弹窗前判断是否需要展示，或等弹窗显示后再请求关闭。
+- **普通窗口**。允许模型保留逻辑 Parent。辅助窗口保留应用指定的父窗口、临时父窗口和模态属性。需要独立非模态窗口的应用应检查自己的窗口配置。
+- **页面接管**。新页面通过 `activateItem(std::move(page))` 或集合的 `addItem(std::move(page))` 交给 Conductor。裸指针只能用于选择已接管且未进入回收流程的页面，手动调用 `setParent()` 无法代替接管。
+- **应用启动与退出**。仅在 `configure()` 中安装 Provider 和登记根工厂。重复或重入展示根模型会导致启动失败。退出时先释放窗口与 View，再销毁根模型，最后恢复 Qt 退出策略。
+
 ## 1.2 版本发布
 
 1.2 在 1.1 基础上完成框架 IoC 接入，并增加弹窗客户区背景色配置。对应标签为 `v1.2.0`，CMake 项目版本为 `1.2.0`；QML 导入仍为 `Caliburn.Micro.Qt 1.0`。
@@ -334,7 +347,7 @@ auto model = IoC::Create<MyViewModel>();
 
 公开 C++ 接口有变化，下游须重新编译，不保证 ABI 兼容。使用旧运行时 Provider API 的适配器须迁移至模板 Provider；旧名称／集合接口、类型擦除包装及 OwnedInstance 不再提供。独占创建统一使用默认 unique_ptr，不支持自定义删除器入口；跨类型转换遵循 C++ 智能指针与后端规则。
 
-根模型须通过 `registerRootFactory<T>()` 显式登记，不再经基类 Provider 自动创建。全局入口仅在配置成功后的绑定期内可用，不能在 configure 中提前解析；IoC 别名须与安装的具体 Provider 一致，框架不做动态类型检查。固定版本接入时，将 FetchContent 的 GIT_TAG 设置为 `v1.2.0`。详见 [IoC 设计](docs/A1框架IoC设计.md)、[Bootstrapper](docs/Bootstrapper.md) 和 [窗口服务](docs/WindowManager.md)。
+根模型须通过 `registerRootFactory<T>()` 显式登记，不再经基类 Provider 自动创建。全局入口仅在配置成功后的绑定期内可用，不能在 configure 中提前解析；IoC 别名须与安装的具体 Provider 一致，框架不做动态类型检查。详见 [IoC 设计](docs/A1框架IoC设计.md)、[Bootstrapper](docs/Bootstrapper.md) 和 [窗口服务](docs/WindowManager.md)。
 
 ### 验证与边界
 
