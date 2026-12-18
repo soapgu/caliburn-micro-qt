@@ -95,8 +95,7 @@ void WindowManager::managedWindowClosed(ManagedWindow *managed)
 {
     QPointer<QObject> model = managed->model();
     if (managed == m_managedWindow.get()) {
-        releaseAuxiliaryWindows();
-        // 保留主窗和引擎供 onExit 使用，仅结束在途弹窗。
+        // 普通窗口资源保留到 releaseWindows()，供 onExit 使用。
         if (m_dialogSession) m_dialogSession->cancel();
     } else {
         QMetaObject::invokeMethod(managed, [this, managed] { releaseManagedWindow(managed); }, Qt::QueuedConnection);

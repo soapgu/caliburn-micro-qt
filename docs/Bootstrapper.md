@@ -101,7 +101,11 @@ WindowManager::showWindow 创建根 QQuickWindow 后自行登记所属窗口，�
 
 ## 多窗口退出编排
 
-run 暂时关闭 quitOnLastWindowClosed，结束后恢复原值。窗口服务在主窗实际关闭成功、清理辅助窗和在途弹窗后发送 windowClosed(根 VM)，Bootstrapper 排队退出；启动阶段发起关闭也不会丢失退出请求。辅助窗正常关闭不会退出应用，主窗守卫拒绝时所有仍打开的窗口保持运行。
+`run()` 暂时关闭 `quitOnLastWindowClosed`，结束后恢复原值。辅助窗独立关闭不会退出应用。主窗守卫拒绝关闭时，所有仍打开的窗口保持运行。
+
+主窗成功关闭后，窗口服务取消在途弹窗并发送 `windowClosed(根 VM)`。Bootstrapper 将退出操作排入主线程队列，在 `Running` 阶段调用 `exit(0)`。这样既能处理启动期间发起的关闭请求，也能避免 `quit()` 再次向辅助窗发送可被拦截的关闭事件。辅助窗守卫不参与这次退出决定。
+
+执行 `onExit()` 时，主窗和仍未独立关闭的辅助窗保留各自的 View 和引擎。事件循环返回后，默认窗口服务在 `releaseWindows()` 中先释放辅助窗，再释放主窗。随后 Bootstrapper 释放根 VM。
 
 启动失败或外部 quit/exit 时，框架也会清理所有窗口。辅助 VM 由应用持有，须活到窗口服务释放其 View。多屏示例由派生 AppBootstrapper 持有辅助 VM，run 返回前框架已释放窗口。根窗口成功展示且仍存在时，onExit 可以访问根 VM 和 View。若装配或激活失败，窗口服务可能已回收 View。
 

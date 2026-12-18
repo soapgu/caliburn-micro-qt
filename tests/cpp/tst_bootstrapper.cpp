@@ -293,6 +293,18 @@ private:
     Observation &m_observation;
 };
 
+class GuardedAuxiliary : public ScreenViewModel
+{
+    Q_OBJECT
+public:
+    int checks = 0;
+    void canClose(CloseCallback callback) override
+    {
+        ++checks;
+        callback(false);
+    }
+};
+
 class WindowCloseBootstrapper : public BootstrapperBase
 {
 public:
@@ -472,6 +484,36 @@ private slots:
     {
         DefaultStartupBootstrapper bootstrapper(*qobject_cast<QGuiApplication *>(qApp));
         QCOMPARE(bootstrapper.run(), 1); // 默认空钩子不能绕过必须显示根窗口的约束。
+    }
+
+    void auxiliaryExit()
+    {
+        QVERIFY(ViewLocator::registerView<GuardedAuxiliary>(QUrl("qrc:/tests/fixtures/WindowProbe.qml")));
+        GuardedAuxiliary auxiliary;
+        QPointer<QQuickWindow> extra;
+        QSignalSpy stopped(&auxiliary, &ScreenViewModel::deactivated);
+        WindowCloseBootstrapper bootstrapper(*qobject_cast<QGuiApplication *>(qApp));
+        bootstrapper.exercise = [&] {
+            WindowOptions options;
+            options.role = WindowRole::Auxiliary;
+            QVERIFY(bootstrapper.windows->showWindow(QVariant::fromValue(&auxiliary), options));
+            extra = bootstrapper.windows->windowFor(&auxiliary);
+            QVERIFY(extra && extra->isVisible());
+            QVERIFY(bootstrapper.window);
+            bootstrapper.window->close();
+        };
+        bootstrapper.exitCheck = [&] {
+            QVERIFY(extra && auxiliary.isActive());
+            QCOMPARE(stopped.count(), 0);
+        };
+
+        QCOMPARE(bootstrapper.run(), 0);
+        QCOMPARE(bootstrapper.exits, 1);
+        QVERIFY(bootstrapper.aliveAtExit);
+        QVERIFY(!bootstrapper.window && !extra);
+        QCOMPARE(auxiliary.checks, 0);
+        QCOMPARE(stopped.count(), 1);
+        QVERIFY(stopped.first().first().toBool());
     }
 
     void rootWindowClose_data()

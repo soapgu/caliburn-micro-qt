@@ -379,12 +379,19 @@ private slots:
         primary.allowed = true;
         primary.tryClose();
         QTRY_COMPARE(closed.count(), 1);
-        QVERIFY(!auxiliaryWindow && !auxiliary.isActive());
+        QVERIFY(auxiliaryWindow && auxiliary.isActive());
+        QCOMPARE(manager.windowFor(&auxiliary), auxiliaryWindow.data());
         QCOMPARE(auxiliary.checks, 0);
-        QCOMPARE(stopped.count(), 1);
+        QCOMPARE(stopped.count(), 0);
         QVERIFY(manager.windowFor(&primary)); // 根 View 保留到 onExit。
         WindowProbe late;
         QVERIFY(!manager.showWindow(QVariant::fromValue(&late), options));
+        manager.prepareForShutdown();
+        QVERIFY(auxiliaryWindow && auxiliary.isActive());
+        manager.releaseWindows();
+        QVERIFY(!auxiliaryWindow && !auxiliary.isActive());
+        QCOMPARE(auxiliary.checks, 0);
+        QCOMPARE(closed.count(), 1);
         manager.releaseWindows();
         QCOMPARE(stopped.count(), 1);
     }

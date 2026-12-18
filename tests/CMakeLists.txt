@@ -86,7 +86,7 @@ target_include_directories(CaliburnBootstrapperTests PRIVATE
     "${PROJECT_SOURCE_DIR}/modules/Caliburn/Micro/Qt/src")
 qt_add_resources(CaliburnBootstrapperTests bootstrapper_fixtures
     PREFIX /tests
-    FILES fixtures/NonVisual.qml fixtures/HiddenShell.qml
+    FILES fixtures/NonVisual.qml fixtures/HiddenShell.qml fixtures/WindowProbe.qml
 )
 target_link_libraries(CaliburnBootstrapperTests PRIVATE
     CaliburnExampleModuleplugin CaliburnExampleComposition
@@ -111,7 +111,8 @@ set_tests_properties(bootstrapper_example PROPERTIES
     TIMEOUT 15
 )
 add_test(NAME bootstrapper_defaultStartup COMMAND CaliburnBootstrapperTests defaultStartup)
-set_tests_properties(bootstrapper_defaultStartup PROPERTIES
+add_test(NAME bootstrapper_auxiliaryExit COMMAND CaliburnBootstrapperTests auxiliaryExit)
+set_tests_properties(bootstrapper_defaultStartup bootstrapper_auxiliaryExit PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
 foreach(scenario IN ITEMS home accept cancel escape rootTryClose modelClose ordinaryDeactivate quit forcedExit forcedExitDialog inactiveDetail busy missingHome showFailure)
     add_test(NAME rootwindow_${scenario} COMMAND CaliburnBootstrapperTests "rootWindowClose:${scenario}")

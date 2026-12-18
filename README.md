@@ -160,7 +160,7 @@ Shell 是本项目的应用入口命名约定，与 qt-snake-lab 的入口命名
 
 新增 [examples/multiscreen](examples/multiscreen/README.md)，构建目标为 `CaliburnMultiScreenApp`。默认在满足条件的麒麟 X11 四屏环境跨屏显示，否则打开两个普通预览窗口；支持 `--strict-screens` 和 `--auto-close 5`。
 
-主窗保留退出按钮，无 Esc 退出逻辑。关闭辅助窗不影响主窗；主窗成功关闭后收尾辅助窗并退出。窗口配置通过 WindowOptions 传入，Bootstrapper 保留一个根 VM，辅助窗由同一窗口服务管理。接口见 [WindowManager](docs/WindowManager.md)，验证见 [多窗口与多屏示例验收记录](docs/验收/多窗口与多屏示例验收记录.md)。
+主窗保留退出按钮，无 Esc 退出逻辑。关闭辅助窗不影响主窗。主窗成功关闭后，Bootstrapper 结束事件循环，辅助窗守卫不会阻止退出。执行 `onExit()` 时仍保留主窗和未独立关闭的辅助窗资源，事件循环返回后统一释放。窗口配置通过 WindowOptions 传入，Bootstrapper 保留一个根 VM，辅助窗由同一窗口服务管理。接口见 [WindowManager](docs/WindowManager.md)，验证见 [多窗口与多屏示例验收记录](docs/验收/多窗口与多屏示例验收记录.md)。
 
 ## 技术要求与边界
 

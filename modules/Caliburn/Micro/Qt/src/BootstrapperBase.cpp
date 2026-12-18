@@ -145,7 +145,8 @@ bool BootstrapperBase::selectWindowService(std::shared_ptr<IWindowManager> servi
             this, [this](QObject *model) {
         if (model && model == m_root->model()) {
             QMetaObject::invokeMethod(this, [this] {
-                if (m_state == State::Running) m_app.quit();
+                // 主窗已获准关闭，避免 quit() 再向辅助窗发送可被拦截的关闭事件。
+                if (m_state == State::Running) m_app.exit(0);
             }, Qt::QueuedConnection);
         }
     });
