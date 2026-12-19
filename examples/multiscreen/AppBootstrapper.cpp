@@ -15,8 +15,7 @@ bool AppBootstrapper::configure()
 {
     return ViewLocator::addSearchRoot({QUrl(QStringLiteral("qrc:/qt/qml/CaliburnMultiScreen/")),
                                         QStringLiteral("MultiScreen")})
-        && registerRootFactory<ShellViewModel>([this](std::shared_ptr<IWindowManager> windows) {
-            m_windows = std::move(windows);
+        && registerRootFactory<ShellViewModel>([this] {
             auto shell = std::make_unique<ShellViewModel>(m_layout.fourScreen);
             m_shell = shell.get();
             return shell;
@@ -48,7 +47,8 @@ void AppBootstrapper::onStartup()
     rootOptions.window.geometry = m_layout.mainGeometry;
     rootOptions.window.activateOnShow = true;
     if (!displayRootViewFor<ShellViewModel>(rootOptions)) return;
-    QPointer<QQuickWindow> main = m_windows->windowFor(m_shell);
+    const auto windows = windowManager();
+    QPointer<QQuickWindow> main = windows->windowFor(m_shell);
     if (!main || !main->isVisible()) return;
     watchWindow(main, false);
     auto displayModel = std::make_unique<DisplayViewModel>(m_layout.fourScreen);
@@ -61,11 +61,11 @@ void AppBootstrapper::onStartup()
     if (m_layout.fourScreen) displayOptions.flags = Qt::Window | Qt::FramelessWindowHint
         | Qt::WindowStaysOnTopHint | Qt::X11BypassWindowManagerHint
         | Qt::WindowDoesNotAcceptFocus | Qt::WindowTransparentForInput;
-    if (!m_windows->showWindow(std::move(displayModel), displayOptions))
+    if (!windows->showWindow(std::move(displayModel), displayOptions))
         throw std::runtime_error("Failed to show the auxiliary display window");
-    QPointer<QQuickWindow> display = m_windows->windowFor(m_display.data());
+    QPointer<QQuickWindow> display = windows->windowFor(m_display.data());
     watchWindow(display, true);
-    connect(m_windows.get(), &IWindowManager::windowClosed, this, [this](QObject *model) {
+    connect(windows.get(), &IWindowManager::windowClosed, this, [this](QObject *model) {
         // 辅窗关闭只影响诊断状态，不触发根窗关闭，也不自动重建。
         if (model == m_display.data()) m_displayClosed = true;
     });

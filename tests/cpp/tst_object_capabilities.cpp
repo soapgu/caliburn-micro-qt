@@ -156,7 +156,7 @@ protected:
     }
 private:
     template<class T> bool factory() {
-        return registerRootFactory<T>([this](std::shared_ptr<IWindowManager>) {
+        return registerRootFactory<T>([this] {
             auto object = std::make_unique<T>();
             object->stats = &stats;
             model = object.get();

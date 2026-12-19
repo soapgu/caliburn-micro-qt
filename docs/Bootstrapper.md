@@ -41,14 +41,17 @@ int main(int argc, char *argv[])
 | `void onStartup()` | 默认空实现的虚方法；在 configure 成功并冻结映射后调用。应用显示根窗口，显示失败、重复显示或未显示均判定启动失败。 |
 | `void onExit()` | 默认空实现的虚方法。正常退出在 aboutToQuit 中、根关闭之后调用；失败清理补调。最多调用一次，成功展示后的根 VM 与 View 在钩子中仍存活；展示失败的部分窗口资源已经回收，须兼容部分初始化。 |
 | `bool setInstanceProvider(std::shared_ptr<IInstanceProvider> provider)` | 仅 configure 阶段设置一次，拒绝空指针；登记不解析，配置成功后解析窗口服务。 |
-| `bool registerRootFactory<T>(std::function<std::unique_ptr<T>(std::shared_ptr<IWindowManager>)> factory)` | 只允许在 configure 中登记，每个类型只能登记一次；拒绝空工厂，登记时不创建对象。工厂统一接收框架窗口服务并返回 unique_ptr<T>。 |
+| `bool registerRootFactory<T>(std::function<std::unique_ptr<T>()> factory)` | 只允许在 configure 中登记，每个类型只能登记一次；拒绝空工厂，登记时不创建对象。无参工厂返回 unique_ptr<T>。 |
+| `std::shared_ptr<IWindowManager> windowManager() const noexcept` | 受保护的只读访问方法，按值返回当前共享服务。重复读取不会创建服务或再次解析 Provider。 |
 | `bool displayRootViewFor<T>(RootViewOptions options = {}, const std::optional<QString>& context = std::nullopt)` | 只允许在 onStartup 中调用；每个 Bootstrapper 只允许一次显示尝试，T 必须继承 QObject。context 独立选择根 View；RootViewOptions.window 只传递展示配置，根角色固定为 Primary。 |
 
-示例 AppBootstrapper::configure 设置 Basic 样式，配置 `qrc:/qt/qml/CaliburnExample/` 搜索根，使 Shell/Home/Detail 通过约定定位，并用 `[](std::shared_ptr<IWindowManager> windows) { return buildShell(std::move(windows)); }` 提供 Shell 工厂。onStartup 只调用 `displayRootViewFor<ShellViewModel>()`。当前装配通过 Home/Detail 工厂和共享服务构造 Shell，显示时可省略选项，也可显式调用 `displayRootViewFor<ShellViewModel>(RootViewOptions{})`，行为相同。
+示例 AppBootstrapper::configure 设置 Basic 样式，配置 `qrc:/qt/qml/CaliburnExample/` 搜索根，使 Shell/Home/Detail 通过约定定位，并用 `[this] { return buildShell(windowManager()); }` 提供 Shell 工厂。onStartup 只调用 `displayRootViewFor<ShellViewModel>()`。当前装配通过 Home/Detail 工厂和共享服务构造 Shell，显示时可省略选项，也可显式调用 `displayRootViewFor<ShellViewModel>(RootViewOptions{})`，行为相同。
 
 ## 工厂与所有权
 
-应用必须在 `configure()` 中调用 `registerRootFactory<T>()` 显式登记根工厂。Bootstrapper 按 `T::staticMetaObject` 查找工厂，登记类型与请求类型必须一致。即使安装了 Provider，缺少工厂也会导致启动失败。应用可以在工厂内调用具体 Provider 的 `create<T>()`，并使用传入的同一窗口服务装配依赖。
+应用必须在 `configure()` 中调用 `registerRootFactory<T>()` 显式登记根工厂。Bootstrapper 按 `T::staticMetaObject` 查找工厂，登记类型与请求类型必须一致。即使安装了 Provider，缺少工厂也会导致启动失败。应用可以在工厂内调用具体 Provider 的 `create<T>()`，由容器注入同一窗口服务。
+
+`configure()` 期间 `windowManager()` 返回空指针。配置成功后框架解析服务，派生类可在 `onStartup()`、根工厂执行期间、运行期间和正常 `onExit()` 中获取同一实例。启动失败时，退出钩子应检查服务是否已取得。`run()` 返回后基类已清空引用，即使外部仍持有服务，访问方法也返回空指针。
 
 根工厂返回 `std::unique_ptr<T>`。Bootstrapper 把模型移交给窗口服务，默认实现由 ManagedWindow 独占模型并设置 CppOwnership。根模型须位于应用主线程，无 QObject 父对象或逻辑 Parent。启动层只记录展示状态，工厂或激活期间重入会令本次启动失败。
 
@@ -68,7 +71,7 @@ bool AppBootstrapper::configure()
     auto provider = createApplicationProvider();
     if (!setInstanceProvider(provider)) return false;
     return registerRootFactory<ShellViewModel>(
-        [provider](std::shared_ptr<IWindowManager>) {
+        [provider] {
             return provider->create<ShellViewModel>();
         });
 }
@@ -95,7 +98,7 @@ Bootstrapper 持有 shared_ptr<IWindowManager>，生命周期指针仅借用。�
 
 WindowManager::showWindow 创建根 QQuickWindow 后自行登记所属窗口，并显式显示窗口，不修改业务内容树；服务按需创建独立的 ApplicationModal 窗口。ShellView 不需要声明弹窗宿主，ShellViewModel 不需要暴露窗口服务。ViewLocator 自动提供框架搜索根，内置确认视图通过约定定位；应用可配置业务搜索根并部署同名视图，或显式登记覆盖。
 
-不经过 Bootstrapper 时，同样通过 showWindow 转移普通窗口 VM 所有权，再展示弹窗。attachToWindow / detachFromWindow 是 WindowManager 私有的内部关联机制，不再支持外部 QML 窗口手动接入。Bootstrapper 的根工厂统一接收框架窗口服务。
+不经过 Bootstrapper 时，同样通过 showWindow 转移普通窗口 VM 所有权，再展示弹窗。attachToWindow / detachFromWindow 是 WindowManager 私有的内部关联机制，不再支持外部 QML 窗口手动接入。
 
 根 View 创建和绑定先于根模型激活。激活前窗口服务建立所属窗口、引擎、关闭桥接和窗口弱关联，因此根激活钩子可以直接 tryClose，或使用注入的 IWindowManager 打开确认弹窗。已有所属窗口或重复 Screen 关联时在创建和激活前拒绝；加载失败不激活，激活异常释放 View 并执行一次关闭收尾。
 
@@ -147,7 +150,7 @@ showWindow 职责迁移及新增所有权/失败清理回归见 [根窗口职责
 
 CaliburnBootstrapperTests 验证具体类型注入、Home 装载、根生命周期、View 先于 VM 释放、重复运行保护、失败清理和异常退出，并覆盖 configure 中查询后继续登记、进入 onStartup 前已经冻结以及 configure 失败不自动冻结。各场景由 CTest 在独立进程运行：注册表的映射和冻结状态均为进程级，不同场景需要为同一类型使用不同映射或保留空表；显式冻结不消除这项隔离需求。实际 AppBootstrapper 另有窗口关闭退出的集成场景。
 
-回归用例还覆盖工厂和激活钩子内的展示重入、未运行实例对退出信号的隔离、服务解析期间拒绝登记，以及正常退出、配置失败、启动异常和释放异常时两种 Qt 退出策略的恢复。私有成员布局已调整，下游应用应重新编译，Bootstrapper 的业务入口保持不变，窗口服务接口迁移见 [WindowManager](WindowManager.md)。
+回归用例还覆盖工厂和激活钩子内的展示重入、未运行实例对退出信号的隔离、服务解析期间拒绝登记，以及正常退出、配置失败、启动异常和释放异常时两种 Qt 退出策略的恢复。下游应用需迁移到[无参根工厂](下游接入.md#无参根工厂迁移)并重新编译。窗口服务接口迁移见 [WindowManager](WindowManager.md)。
 
 以下保留 2026-10-06 原始 Bootstrapper 验收结果；4B 历史结果见 [4B 验收记录](验收/4B验收记录.md)，当前结果见 [4C 验收记录](验收/4C验收记录.md)。原始环境为 macOS arm64 / Qt 6.8.3：
 

@@ -107,10 +107,12 @@ public:
     TestBootstrapper(QGuiApplication &app, QString scenario, Observation &observation)
         : BootstrapperBase(app), m_scenario(std::move(scenario)), m_observation(observation) {}
 
+    using BootstrapperBase::windowManager;
+
     bool registerOutsideConfigure()
     {
-        return registerRootFactory<ShellViewModel>([](std::shared_ptr<IWindowManager> windows) {
-            return buildShell(std::move(windows));
+        return registerRootFactory<ShellViewModel>([this] {
+            return buildShell(windowManager());
         });
     }
 
@@ -123,7 +125,8 @@ protected:
         if (m_scenario == "emptyFactory")
             return registerRootFactory<ShellViewModel>({});
         if (m_scenario != "missingFactory") {
-            if (!registerRootFactory<ShellViewModel>([this](std::shared_ptr<IWindowManager> windows) {
+            if (!registerRootFactory<ShellViewModel>([this] {
+                auto windows = windowManager();
                 m_observation.serviceInjected = bool(windows);
                 m_observation.windows = windows.get();
                 if (m_scenario == "retainedService") m_observation.retainedWindows = windows;
@@ -324,7 +327,8 @@ protected:
     {
         if (badConfirmation && !ViewLocator::registerView<ConfirmActionViewModel>(QUrl("qrc:/tests/missing-confirm.qml")))
             return false;
-        return registerRootFactory<ShellViewModel>([this](std::shared_ptr<IWindowManager> service) {
+        return registerRootFactory<ShellViewModel>([this] {
+            auto service = windowManager();
             windows = std::static_pointer_cast<WindowManager>(service);
             auto counter = std::make_shared<CounterService>();
             HomeViewModelFactory home = [this, counter, service] {
@@ -434,7 +438,9 @@ private slots:
             TestBootstrapper bootstrapper(*qobject_cast<QGuiApplication *>(qApp), scenario, observation);
             QCOMPARE(observation.factoryCalls, 0);
             QVERIFY(!bootstrapper.registerOutsideConfigure());
+            QVERIFY(!bootstrapper.windowManager());
             QCOMPARE(bootstrapper.run(), exitCode);
+            QVERIFY(!bootstrapper.windowManager());
             QCOMPARE(observation.loopEntered, entersLoop);
             QCOMPARE(observation.factoryCalls, factoryCalls);
             if (scenario == "factoryReentry" || scenario == "activationReentry")

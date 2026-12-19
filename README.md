@@ -16,7 +16,7 @@ Qt 已有属性绑定、信号、元对象系统和动态加载等基础机制�
 
 这里的“严格遵循 MVVM”指本项目的设计约定。目前没有自动强制检查架构的能力；是否遵守这些边界，仍需要应用设计、代码评审和后续测试共同保证。
 
-Bootstrapper 默认创建窗口服务，也可通过应用 Provider 获取窗口服务；由 WindowManager 创建根窗口，并以独立应用级模态窗口承载弹窗 View。内置确认视图无需应用登记。根工厂接收 `std::shared_ptr<IWindowManager>`，由应用组合根注入所需业务 VM；Shell View 只描述业务界面。用法见 [Bootstrapper](docs/Bootstrapper.md) 和 [WindowManager](docs/WindowManager.md)。
+Bootstrapper 默认创建窗口服务，也可通过应用 Provider 获取窗口服务；由 WindowManager 创建根窗口，并以独立应用级模态窗口承载弹窗 View。内置确认视图无需应用登记。根工厂统一为无参函数。应用可以通过 IoC 创建根模型，也可以在工厂执行时通过受保护的 `windowManager()` 获取同一窗口服务。旧版带参工厂请按[迁移说明](docs/下游接入.md#无参根工厂迁移)更新并重新编译。用法见 [Bootstrapper](docs/Bootstrapper.md) 和 [WindowManager](docs/WindowManager.md)。
 
 ## 视图约定定位
 

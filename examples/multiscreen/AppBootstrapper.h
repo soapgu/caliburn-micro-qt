@@ -24,7 +24,6 @@ private:
     bool m_mainRendered = false;
     bool m_displayRendered = false;
     bool m_displayClosed = false;
-    std::shared_ptr<IWindowManager> m_windows;
     QPointer<ShellViewModel> m_shell;
     QPointer<DisplayViewModel> m_display;
 };

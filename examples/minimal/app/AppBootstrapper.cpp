@@ -6,8 +6,8 @@
 bool AppBootstrapper::configure()
 {
     QQuickStyle::setStyle(QStringLiteral("Basic"));
-    return registerRootFactory<ShellViewModel>([](std::shared_ptr<IWindowManager> windows) {
-            return buildShell(std::move(windows));
+    return registerRootFactory<ShellViewModel>([this] {
+            return buildShell(windowManager());
         })
         && ViewLocator::addSearchRoot({QUrl(QStringLiteral("qrc:/qt/qml/CaliburnExample/"))});
 }

@@ -45,8 +45,7 @@ protected:
     bool configure() override
     {
         return ViewLocator::addSearchRoot({QUrl("qrc:/multiview/")})
-            && registerRootFactory<WindowViewModel>([this](std::shared_ptr<IWindowManager> windows) {
-                m_windows = std::move(windows);
+            && registerRootFactory<WindowViewModel>([this] {
                 auto model = std::make_unique<WindowViewModel>();
                 m_model = model.get();
                 return model;
@@ -57,14 +56,14 @@ protected:
         RootViewOptions options;
         options.window.geometry = QRect(30, 40, 420, 260);
         if (!displayRootViewFor<WindowViewModel>(options, QStringLiteral("Master"))) return;
-        auto *window = m_windows->windowFor(m_model);
+        const auto windows = windowManager();
+        auto *window = windows->windowFor(m_model);
         contextLoaded = window && window->property("selectedContext") == QStringLiteral("Master")
             && window->size() == QSize(420, 260);
-        connect(m_windows.get(), &IWindowManager::windowClosed, this, [this] { closed = true; });
+        connect(windows.get(), &IWindowManager::windowClosed, this, [this] { closed = true; });
         QTimer::singleShot(0, m_model, [this] { if (m_model) m_model->tryClose(); });
     }
 private:
-    std::shared_ptr<IWindowManager> m_windows;
     QPointer<WindowViewModel> m_model;
 };
 

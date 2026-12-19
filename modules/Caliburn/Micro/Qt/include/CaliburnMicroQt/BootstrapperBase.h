@@ -39,9 +39,15 @@ protected:
     // 仅配置阶段设置一次；登记不解析，引用保留至退出清理结束。
     [[nodiscard]] bool setInstanceProvider(std::shared_ptr<IInstanceProvider> provider);
 
+    // 只读取当前服务。configure() 期间尚未解析，run() 返回后已释放。
+    [[nodiscard]] std::shared_ptr<IWindowManager> windowManager() const noexcept
+    {
+        return m_windowManager;
+    }
+
     template<class T>
     [[nodiscard]] bool registerRootFactory(
-            std::function<std::unique_ptr<T>(std::shared_ptr<IWindowManager>)> factory)
+            std::function<std::unique_ptr<T>()> factory)
     {
         static_assert(std::is_base_of_v<QObject, T>, "根模型必须继承 QObject");
         if (m_state != State::Configuring)
@@ -56,7 +62,7 @@ protected:
         // 在 T 仍然可知时转交所有权，QML 的 required 属性收到具体类型的指针。
         m_factories.insert(type, [this, factory = std::move(factory)](
                 const WindowOptions &options, const std::optional<QString> &context) {
-            auto model = factory(m_windowManager);
+            auto model = factory();
             if (m_display != DisplayState::Showing) return false; // 工厂重入。
             QPointer<QObject> observer = model.get();
             if (!m_windowManager->showWindow(std::move(model), options, context)) return false;

@@ -17,7 +17,7 @@ auto page = IoC::Create<MyPageViewModel>();
 
 应用 Provider 继承 InstanceProvider<Injector>，后者继承非模板 IInstanceProvider。应用一次性装配 injector 后移交模板层持有，绑定与 injector 类型须在调用处可见。共享作用域由 DI 后端决定；create 直接返回默认 unique_ptr。没有类型白名单、名称参数、集合接口或类型擦除结果包装，后端构造异常原样传播。
 
-Bootstrapper 保持 setInstanceProvider(shared_ptr<IInstanceProvider>)，配置成功后绑定唯一全局弱引用，通过固定 windowManager() 契约获取窗口服务。TypedIoC 静态转换为应用选择的具体 Provider，再调用模板方法；别名与安装类型必须一致。根模型统一显式登记 registerRootFactory，不再通过基类自动创建。窗口服务校验、绑定有效期及退出回收顺序保持不变。
+Bootstrapper 保持 setInstanceProvider(shared_ptr<IInstanceProvider>)，配置成功后绑定唯一全局弱引用，通过 `IInstanceProvider::windowManager()` 获取窗口服务。派生类调用 `BootstrapperBase::windowManager()` 只读取已取得的实例。TypedIoC 静态转换为应用选择的具体 Provider，再调用模板方法；别名与安装类型必须一致。根模型统一显式登记 registerRootFactory，不再通过基类自动创建。窗口服务校验、绑定有效期及退出回收顺序保持不变。
 
 ## 4C 构造接口与模块边界
 
@@ -44,7 +44,7 @@ Shell 继承 Conductor<ScreenViewModel>::Collection::OneActive，保存两个页
 
 ## 创建与所有权
 
-[ViewModelComposition.cpp](../examples/minimal/app/ViewModelComposition.cpp) 在应用启动时接收 Bootstrapper 创建的 WindowManager，每次 buildShell 创建独立 CounterService，以 shared_ptr 持有并装配 Home/Detail 工厂。无参 buildShell 供独立装配使用，自行创建窗口服务；调用方若需要弹窗，应使用接收服务的重载，显式保留服务，通过 showWindow 显示根窗口；窗口关联由服务内部维护，不支持登记已有外部窗口。Home 工厂按值捕获计数和窗口服务，Detail 工厂同样捕获计数和窗口服务，每次调用局部 Boost.Ext.DI 注入器，绑定同一服务并创建对应 unique_ptr 页面。根注入器只绑定两个页面工厂、创建 Shell，返回根 unique_ptr。
+[ViewModelComposition.cpp](../examples/minimal/app/ViewModelComposition.cpp) 由无参根工厂调用 `buildShell(windowManager())`，复用框架创建的窗口服务，每次 buildShell 创建独立 CounterService，以 shared_ptr 持有并装配 Home/Detail 工厂。无参 buildShell 供独立装配使用，自行创建窗口服务；调用方若需要弹窗，应使用接收服务的重载，显式保留服务，通过 showWindow 显示根窗口；窗口关联由服务内部维护，不支持登记已有外部窗口。Home 工厂按值捕获计数和窗口服务，Detail 工厂同样捕获计数和窗口服务，每次调用局部 Boost.Ext.DI 注入器，绑定同一服务并创建对应 unique_ptr 页面。根注入器只绑定两个页面工厂、创建 Shell，返回根 unique_ptr。
 
 DI 仍为装配库私有依赖。工厂不捕获注入器或 Shell；局部注入器离开作用域后，工厂和页面的 shared_ptr 保持服务寿命。Conductor 接管页面时设置 QObject 父关系和 CppOwnership，释放临时 unique_ptr。根 Shell 由 unique_ptr 管理，服务没有 QObject 父对象。不同 buildShell 的计数相互隔离。
 
@@ -99,6 +99,6 @@ DetailView 返回按钮仍绑定页面活动状态与非空逻辑 Parent。showD
 
 ## QObject 根工厂
 
-registerRootFactory<T> 和 displayRootViewFor<T> 允许 QObject 派生类型，根工厂返回 unique_ptr<T>；typed QVariant 保留具体 T* 供 QML 初始属性注入。根对象由 ManagedWindow 持有，不要求 Screen 或完整生命周期接口。根关闭兜底仅在存在 IDeactivate 时调用，按尝试通知避免重复关闭。
+registerRootFactory<T> 和 displayRootViewFor<T> 允许 QObject 派生类型，无参根工厂返回 unique_ptr<T>；typed QVariant 保留具体 T* 供 QML 初始属性注入。根对象由 ManagedWindow 持有，不要求 Screen 或完整生命周期接口。根关闭兜底仅在存在 IDeactivate 时调用，按尝试通知避免重复关闭。
 
 根 VM 和页面可以继续持有共享窗口服务。退出准备阶段由窗口服务兜底停用根模型。成功展示时，onExit 仍能访问根 VM 和 View。随后 Bootstrapper 显式调用 releaseWindows()，由各窗口先销毁 View 再销毁模型，解除循环持有。示例 Shell 继续继承 Conductor<ScreenViewModel>，业务 DI 结构不变。迁移步骤见 [接口化迁移](接口化迁移.md)。

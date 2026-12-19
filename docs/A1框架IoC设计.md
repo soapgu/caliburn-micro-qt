@@ -30,9 +30,9 @@ auto model = IoC::Create<MyViewModel>();
 
 ## Bootstrapper 与生命周期
 
-`setInstanceProvider(shared_ptr<IInstanceProvider>)`、`registerRootFactory<T>()` 和 `displayRootViewFor<T>()` 的对外签名不变。configure 只安装 Provider，配置成功后绑定全局入口，再通过 `windowManager()` 获取同一窗口服务。未配置 Provider 的应用继续使用默认窗口服务。
+应用在 `configure()` 中安装 Provider 并登记无参根工厂。配置成功后框架绑定全局入口，再通过 `IInstanceProvider::windowManager()` 获取窗口服务。未配置 Provider 的应用继续使用默认窗口服务。
 
-根模型必须登记显式根工厂；删除通过基类 Provider 自动创建任意根类型的回退。工厂收到框架实际窗口服务，可以捕获具体 Provider 或调用本应用的强类型 IoC。配置阶段不能调用尚未发布的全局门面。
+根模型必须登记显式根工厂；删除通过基类 Provider 自动创建任意根类型的回退。工厂可以捕获具体 Provider 或调用本应用的强类型 IoC，也可以在执行时通过 `BootstrapperBase::windowManager()` 读取已解析的服务。配置阶段不能调用尚未发布的全局门面。
 
 继续检查安装阶段、空 Provider、重复安装、应用线程、绑定冲突和绑定有效期。窗口服务须无 QObject parent、位于应用线程且实现同一对象上的 IWindowManagerLifecycle。请求类型和返回值不增加运行时检查。
 

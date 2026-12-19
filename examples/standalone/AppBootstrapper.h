@@ -13,8 +13,8 @@ protected:
     bool configure() override
     {
         QQuickStyle::setStyle(QStringLiteral("Basic"));
-        return registerRootFactory<ShellViewModel>([](std::shared_ptr<IWindowManager> windows) {
-            return std::make_unique<ShellViewModel>(std::move(windows));
+        return registerRootFactory<ShellViewModel>([this] {
+            return std::make_unique<ShellViewModel>(windowManager());
         }) && ViewLocator::addSearchRoot({QUrl(QStringLiteral("qrc:/qt/qml/CaliburnConsumer/"))});
     }
     void onStartup() override { (void)displayRootViewFor<ShellViewModel>(); }

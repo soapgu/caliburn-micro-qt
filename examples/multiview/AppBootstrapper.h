@@ -19,7 +19,7 @@ protected:
         QQuickStyle::setStyle(QStringLiteral("Basic"));
         return ViewLocator::addSearchRoot({QUrl(QStringLiteral("qrc:/qt/qml/CaliburnMultiView/")),
                                            QStringLiteral("MultiView")})
-            && registerRootFactory<ShellViewModel>([this](std::shared_ptr<IWindowManager>) {
+            && registerRootFactory<ShellViewModel>([this] {
                 auto shell = std::make_unique<ShellViewModel>();
                 m_shell = shell.get();
                 return shell;

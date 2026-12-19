@@ -175,6 +175,7 @@ class ProviderBootstrapper : public BootstrapperBase
 {
 public:
     ProviderBootstrapper(QGuiApplication &app, Observations &state) : BootstrapperBase(app), state(state) {}
+    using BootstrapperBase::windowManager;
     std::function<void()> beforeStartup;
     bool install(std::shared_ptr<IInstanceProvider> provider) { return setInstanceProvider(std::move(provider)); }
 protected:
@@ -205,8 +206,8 @@ protected:
         // 配置阶段准备测试服务，此时全局 Provider 尚未发布。
         provider->windows = state.scenario == "serviceMissing" ? nullptr : windows;
         if (state.scenario != "rootMissing" && !state.scenario.startsWith("legacy")) {
-            if (!registerRootFactory<ProviderRoot>([this](std::shared_ptr<IWindowManager> service) {
-                state.factorySameService = service == state.windows.lock();
+            if (!registerRootFactory<ProviderRoot>([this] {
+                state.factorySameService = windowManager() == state.windows.lock();
                 ++state.creates;
                 state.order << "create";
                 if (state.scenario == "rootThrows" || state.scenario == "recoverAfterRootFailure")
@@ -223,10 +224,10 @@ protected:
         }
         if (state.scenario.startsWith("legacy")) {
             auto probe = std::make_shared<FactoryProbe>(state);
-            if (!registerRootFactory<ProviderRoot>([this, probe](std::shared_ptr<IWindowManager> service) {
+            if (!registerRootFactory<ProviderRoot>([this, probe] {
                 if (IoC::Get<int>() != state.marker) throw std::logic_error("旧工厂未使用相同 Provider");
                 ++state.factories;
-                state.factorySameService = service == state.windows.lock();
+                state.factorySameService = windowManager() == state.windows.lock();
                 if (state.scenario == "legacyNull") return std::unique_ptr<ProviderRoot>{};
                 if (state.scenario == "legacyThrows") throw std::runtime_error("旧工厂异常");
                 return std::make_unique<ProviderRoot>(state);
@@ -241,11 +242,12 @@ protected:
                 return false;
         }
         // 此时只有登记，不允许已经向提供器解析。
-        if (state.resolves || state.creates) return false;
+        if (windowManager() || state.resolves || state.creates) return false;
         state.order << "configure.end";
         return true;
     }
     void onStartup() override {
+        QVERIFY(windowManager() && windowManager() == state.windows.lock());
         if (beforeStartup) beforeStartup();
         state.startup = true;
         state.order << "startup";
@@ -262,6 +264,7 @@ protected:
             throw std::runtime_error("根显示后启动异常");
         QTimer::singleShot(0, this, [this, windows, root] {
             state.loop = true;
+            QVERIFY(windowManager() == windows);
             if (state.scenario == "dialogIdentity") {
                 auto future = windows->showDialogAsync(std::make_unique<ConfirmActionViewModel>(
                         ConfirmationRequest{"测试", "共享服务"}), root);
@@ -275,6 +278,7 @@ protected:
     }
     void onExit() override {
         ++state.exits;
+        if (state.startup) QVERIFY(windowManager() == state.windows.lock());
         state.order << "exit";
         state.aliveAtExit = state.scenario != "rootThread" && state.root && state.view;
         if (state.scenario == "exitThrows" || state.scenario == "exitAndReleaseThrows" ||
@@ -329,7 +333,7 @@ private slots:
                 auto provider = std::make_shared<TestProvider>();
                 provider->onResolve = [this] {
                     resolved = true;
-                    accepted = registerRootFactory<QObject>([](std::shared_ptr<IWindowManager>) {
+                    accepted = registerRootFactory<QObject>([] {
                         return std::make_unique<QObject>();
                     });
                 };
@@ -416,6 +420,7 @@ private slots:
             watchdog.start(10000);
             QCOMPARE(bootstrapper->run(), expected);
             watchdog.stop();
+            QVERIFY(!bootstrapper->windowManager());
             if (scenario == "rootThread") {
                 state.worker.quit();
                 QVERIFY(state.worker.wait(3000));
