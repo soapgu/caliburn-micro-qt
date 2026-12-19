@@ -95,7 +95,11 @@ class PlainWindow : public ObjectModel { Q_OBJECT };
 class ActivationWindow : public ActivationObject { Q_OBJECT };
 class DeactivationWindow : public DeactivationObject { Q_OBJECT };
 class GuardWindow : public GuardObject { Q_OBJECT };
-class ChildWindow : public ChildObject { Q_OBJECT };
+class ChildWindow : public ChildObject {
+    Q_OBJECT
+public:
+    using ChildObject::setParentViewModel;
+};
 
 static std::unique_ptr<ObjectModel> makeObject(int kind, bool window)
 {
@@ -227,6 +231,16 @@ private slots:
     void collection_data() { kinds(); }
     void collection() { QFETCH(int, kind); conduct<Conductor<>::Collection::OneActive>(kind); }
 
+    void rejectLogicallyParentedWindow() {
+        WindowManager manager;
+        QObject parent;
+        auto child = std::make_unique<ChildWindow>();
+        child->setParentViewModel(&parent);
+        QPointer<ChildWindow> observer = child.get();
+        QVERIFY(!manager.showWindow(std::move(child)));
+        QVERIFY(!observer);
+    }
+
     void ordinaryWindow_data() { kinds(); }
     void ordinaryWindow() {
         QFETCH(int, kind);
@@ -235,14 +249,15 @@ private slots:
         model->stats = &stats;
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        QVERIFY(manager.showWindow(QVariant::fromValue(model.get())));
-        QPointer<QQuickWindow> window = managedWindow(model.get());
+        QPointer<ObjectModel> observer = model.get();
+        QVERIFY(manager.showWindow(std::move(model)));
+        QPointer<QQuickWindow> window = managedWindow(observer.data());
         QVERIFY(window && window->isVisible());
-        QCOMPARE(window->property("viewModel").value<QObject *>(), model.get());
+        QCOMPARE(window->property("viewModel").value<QObject *>(), observer.data());
         QCOMPARE(stats.activations, kind == 1 ? 1 : 0);
         QVERIFY(!manager.busy() && !manager.currentDialog());
         window->close();
-        if (auto *guard = qobject_cast<GuardObject *>(model.get())) {
+        if (auto *guard = qobject_cast<GuardObject *>(observer.data())) {
             QTRY_COMPARE(guard->checks, 1);
             guard->decide(false);
             QVERIFY(window->isVisible());
@@ -254,23 +269,25 @@ private slots:
         QCOMPARE(stats.closes, kind == 2 ? 1 : 0);
         manager.releaseWindows();
         QVERIFY(!window);
-        QCOMPARE(stats.destroyed, 0);
+        QVERIFY(!observer);
+        QCOMPARE(stats.destroyed, 1);
     }
 
     void dialog_data() { kinds(); }
     void dialog() {
         QFETCH(int, kind);
         ObjectStats stats;
-        PlainWindow root;
+        auto rootModel = std::make_unique<PlainWindow>();
+        QPointer<PlainWindow> root = rootModel.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        auto *owner = showManagedWindow(manager, &root);
+        auto *owner = showManagedWindow(manager, std::move(rootModel));
         QVERIFY(owner);
         auto model = makeObject(kind, false);
         auto *raw = model.get();
         QPointer<ObjectModel> weak = raw;
         model->stats = &stats;
-        auto future = manager.showDialogAsync(std::move(model), &root);
+        auto future = manager.showDialogAsync(std::move(model), root);
         QCOMPARE(manager.currentDialog(), raw);
         QVERIFY(manager.busy());
         auto *window = dialogWindow(owner);
@@ -312,27 +329,31 @@ private slots:
 
     void reverseCloseAndException() {
         ObjectStats stats;
-        DeactivationWindow root;
-        root.stats = &stats;
+        auto rootModel = std::make_unique<DeactivationWindow>();
+        QPointer<DeactivationWindow> root = rootModel.get();
+        root->stats = &stats;
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        auto *window = showManagedWindow(manager, &root);
+        auto *window = showManagedWindow(manager, std::move(rootModel));
         QVERIFY(window);
-        root.deactivate(false);
+        root->deactivate(false);
         QCoreApplication::processEvents();
         QVERIFY(window->isVisible());
-        root.deactivate(true);
+        root->deactivate(true);
         QTRY_VERIFY(!window->isVisible());
         QCOMPARE(stats.closes, 1);
         manager.releaseWindows();
         QCOMPARE(stats.closes, 1);
 
-        QVERIFY(showManagedWindow(manager, &root));
+        QVERIFY(!root);
+        rootModel = std::make_unique<DeactivationWindow>();
+        root = rootModel.get();
+        QVERIFY(showManagedWindow(manager, std::move(rootModel)));
         auto model = std::make_unique<DeactivationObject>();
         auto *raw = model.get();
         ObjectStats dialogStats;
         raw->stats = &dialogStats;
-        auto future = manager.showDialogAsync(std::move(model), &root);
+        auto future = manager.showDialogAsync(std::move(model), root);
         raw->deactivate(false);
         QVERIFY(!future.isFinished());
         raw->deactivate(true);
@@ -346,7 +367,7 @@ private slots:
         failing->stats = &dialogStats;
         failing->failClose = true;
         auto *failed = failing.get();
-        auto failedFuture = manager.showDialogAsync(std::move(failing), &root);
+        auto failedFuture = manager.showDialogAsync(std::move(failing), root);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, failed->deactivate(true));
         manager.prepareForShutdown();
         QVERIFY(failedFuture.isFinished());
@@ -356,15 +377,16 @@ private slots:
     }
 
     void guardExceptionAndDestroyedModel() {
-        PlainWindow root;
+        auto rootModel = std::make_unique<PlainWindow>();
+        QPointer<PlainWindow> root = rootModel.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        auto *owner = showManagedWindow(manager, &root);
+        auto *owner = showManagedWindow(manager, std::move(rootModel));
         QVERIFY(owner);
         auto object = std::make_unique<GuardObject>();
         auto *guard = object.get();
         guard->failGuard = true;
-        auto future = manager.showDialogAsync(std::move(object), &root);
+        auto future = manager.showDialogAsync(std::move(object), root);
         auto *window = dialogWindow(owner);
         QVERIFY(window);
         QTest::ignoreMessage(QtWarningMsg, "WindowConductor: close guard failed: 普通对象守卫失败");

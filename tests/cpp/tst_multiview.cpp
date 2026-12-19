@@ -238,24 +238,32 @@ private slots:
         std::optional<QString> context;
         if (value.isValid()) context = value.toString();
         const bool empty = context && context->isEmpty();
-        WindowViewModel primary, auxiliary;
+        auto primaryOwner = std::make_unique<WindowViewModel>();
+        QPointer<WindowViewModel> primary = primaryOwner.get();
+        auto auxiliaryOwner = std::make_unique<WindowViewModel>();
+        QPointer<WindowViewModel> auxiliary = auxiliaryOwner.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
         auto exercise = [&](auto &service) {
-            // 显式空 options 后仍可传 context；旧的 (vm, {}) 调用也保持有效。
-            QCOMPARE(service.showWindow(QVariant::fromValue(&primary), {}, context), !empty);
-            if (empty) QVERIFY(service.showWindow(QVariant::fromValue(&primary), {}));
-            QQuickWindow *window = service.windowFor(&primary);
+            // 显式空 options 后仍可传 context。
+            QCOMPARE(service.showWindow(std::move(primaryOwner), {}, context), !empty);
+            if (empty) {
+                QVERIFY(!primary);
+                primaryOwner = std::make_unique<WindowViewModel>();
+                primary = primaryOwner.get();
+                QVERIFY(service.showWindow(std::move(primaryOwner), {}));
+            }
+            QQuickWindow *window = service.windowFor(primary.data());
             QVERIFY(window);
             QCOMPARE(window->property("selectedContext"), context && !empty ? *context : QStringLiteral("default"));
             WindowOptions options;
             options.role = WindowRole::Auxiliary;
             options.geometry = QRect(40, 50, 360, 240);
-            QCOMPARE(service.showWindow(QVariant::fromValue(&auxiliary), options, context), !empty);
+            QCOMPARE(service.showWindow(std::move(auxiliaryOwner), options, context), !empty);
             if (empty) {
-                QVERIFY(!service.windowFor(&auxiliary));
+                QVERIFY(!auxiliary);
             } else {
-                QQuickWindow *shown = service.windowFor(&auxiliary);
+                QQuickWindow *shown = service.windowFor(auxiliary.data());
                 QVERIFY(shown);
                 QCOMPARE(shown->property("selectedContext"), context ? *context : QStringLiteral("default"));
                 QCOMPARE(shown->size(), QSize(360, 240));
@@ -291,18 +299,21 @@ private slots:
 
     void windowsAndDialogs()
     {
-        WindowViewModel primary, auxiliary;
+        auto primaryOwner = std::make_unique<WindowViewModel>();
+        QPointer<WindowViewModel> primary = primaryOwner.get();
+        auto auxiliaryOwner = std::make_unique<WindowViewModel>();
+        QPointer<WindowViewModel> auxiliary = auxiliaryOwner.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
         WindowOptions options;
-        QVERIFY(manager.showWindow(QVariant::fromValue(&primary), options, QStringLiteral("Master")));
-        auto *window = manager.windowFor(&primary);
+        QVERIFY(manager.showWindow(std::move(primaryOwner), options, QStringLiteral("Master")));
+        auto *window = manager.windowFor(primary.data());
         QVERIFY(window);
         QCOMPARE(window->property("selectedContext"), QString("Master"));
         options.role = WindowRole::Auxiliary;
-        QVERIFY(manager.showWindow(QVariant::fromValue(&auxiliary), options, QStringLiteral("Master")));
-        QCOMPARE(manager.windowFor(&auxiliary)->property("selectedContext"), QString("Master"));
-        QVERIFY(!manager.showWindow(QVariant::fromValue(&primary), options, QStringLiteral("Master")));
+        QVERIFY(manager.showWindow(std::move(auxiliaryOwner), options, QStringLiteral("Master")));
+        QCOMPARE(manager.windowFor(auxiliary.data())->property("selectedContext"), QString("Master"));
+        QVERIFY(!manager.showWindow(std::make_unique<WindowViewModel>(), {}, QStringLiteral("Master")));
         QObject requester;
         DialogOptions dialogOptions;
         auto vm = std::make_unique<DialogViewModel>();
@@ -315,28 +326,30 @@ private slots:
         QCOMPARE(future.result(), DialogResult(true));
         QTRY_VERIFY(!dialogModel);
         QVERIFY(!manager.busy());
-        auxiliary.allowClose = false;
-        auxiliary.tryClose();
-        QVERIFY(manager.windowFor(&auxiliary)->isVisible());
-        auxiliary.allowClose = true;
-        auxiliary.tryClose();
-        QTRY_VERIFY(!manager.windowFor(&auxiliary));
+        auxiliary->allowClose = false;
+        auxiliary->tryClose();
+        QVERIFY(manager.windowFor(auxiliary.data())->isVisible());
+        auxiliary->allowClose = true;
+        auxiliary->tryClose();
+        QTRY_VERIFY(!auxiliary);
     }
 
     void windowAndDialogFailures()
     {
-        WindowViewModel primary, missing;
+        auto primaryOwner = std::make_unique<WindowViewModel>();
+        QPointer<WindowViewModel> primary = primaryOwner.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        QVERIFY(manager.showWindow(QVariant::fromValue(&primary)));
-        auto *window = manager.windowFor(&primary);
+        QVERIFY(manager.showWindow(std::move(primaryOwner)));
+        auto *window = manager.windowFor(primary.data());
         QObject requester;
         for (const auto &context : {QStringLiteral("Missing"), QStringLiteral("Broken"), QStringLiteral("")}) {
             WindowOptions options;
             options.role = WindowRole::Auxiliary;
-            QVERIFY(!manager.showWindow(QVariant::fromValue(&missing), options, context));
-            QVERIFY(!manager.windowFor(&missing));
-            QVERIFY(!missing.isInitialized());
+            auto candidate = std::make_unique<WindowViewModel>();
+            QPointer<WindowViewModel> missing = candidate.get();
+            QVERIFY(!manager.showWindow(std::move(candidate), options, context));
+            QVERIFY(!missing);
             DialogOptions dialogOptions;
             auto model = std::make_unique<DialogViewModel>();
             QPointer<DialogViewModel> guard = model.get();

@@ -596,13 +596,14 @@ private slots:
     void collectionNavigationRecreatesViews()
     {
         auto windows = std::make_shared<WindowManager>();
-        auto shell = buildShell(windows);
+        auto root = buildShell(windows);
+        QPointer<ShellViewModel> shell = root.get();
         shell->activate();
         auto *home = shell->home();
         home->add(3);
         QCOMPARE(home->parentViewModel(), shell.get());
         WindowCleanup cleanup{*windows};
-        auto *window = showManagedWindow(*windows, shell.get());
+        auto *window = showManagedWindow(*windows, std::move(root));
         QVERIFY(window);
         auto &engine = *qmlEngine(window);
         QSignalSpy warnings(&engine, &QQmlEngine::warnings);
@@ -779,7 +780,8 @@ private slots:
     void shellButtonClicks()
     {
         auto windows = std::make_shared<WindowManager>();
-        auto shell = buildShell(windows);
+        auto root = buildShell(windows);
+        QPointer<ShellViewModel> shell = root.get();
         auto *vm = shell->home();
         shell->initialize();
         shell->activate();
@@ -787,7 +789,7 @@ private slots:
         {
             QVERIFY(QFile::exists(QStringLiteral(":/qt/qml/CaliburnExample/views/ShellView.qml")));
             WindowCleanup cleanup{*windows};
-            auto *window = showManagedWindow(*windows, shell.get());
+            auto *window = showManagedWindow(*windows, std::move(root));
             QVERIFY(window);
             auto &engine = *qmlEngine(window);
             QSignalSpy warnings(&engine, &QQmlEngine::warnings);
@@ -828,9 +830,7 @@ private slots:
             QCOMPARE(warnings.count(), 0);
             window->close();
         }
-        QVERIFY(weak);
-        shell->deactivate(true);
-        shell.reset();
+        QVERIFY(!shell);
         QVERIFY(!weak);
     }
 
@@ -853,7 +853,7 @@ private slots:
             replacement.increment();
 
         WindowCleanup cleanup{*windows};
-        auto *window = showManagedWindow(*windows, &shell);
+        auto *window = showManagedWindow(*windows, std::move(originalTree));
         QVERIFY(window);
         auto &engine = *qmlEngine(window);
         QSignalSpy warnings(&engine, &QQmlEngine::warnings);
@@ -918,7 +918,7 @@ private slots:
         QQmlEngine::setObjectOwnership(&original, QQmlEngine::CppOwnership);
         QQmlEngine::setObjectOwnership(&replacement, QQmlEngine::CppOwnership);
         WindowCleanup cleanup{*windows};
-        auto *window = showManagedWindow(*windows, &shell);
+        auto *window = showManagedWindow(*windows, std::move(originalTree));
         QVERIFY(window);
         auto &engine = *qmlEngine(window);
         QSignalSpy warnings(&engine, &QQmlEngine::warnings);
@@ -984,7 +984,7 @@ private slots:
         QQmlEngine::setObjectOwnership(&original, QQmlEngine::CppOwnership);
         QQmlEngine::setObjectOwnership(&replacement, QQmlEngine::CppOwnership);
         WindowCleanup cleanup{*windows};
-        auto *window = showManagedWindow(*windows, &shell);
+        auto *window = showManagedWindow(*windows, std::move(originalTree));
         QVERIFY(window);
         auto &engine = *qmlEngine(window);
         QSignalSpy warnings(&engine, &QQmlEngine::warnings);

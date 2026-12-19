@@ -26,6 +26,6 @@ private:
     bool m_displayClosed = false;
     std::shared_ptr<IWindowManager> m_windows;
     QPointer<ShellViewModel> m_shell;
-    std::unique_ptr<DisplayViewModel> m_display;
+    QPointer<DisplayViewModel> m_display;
 };
 }

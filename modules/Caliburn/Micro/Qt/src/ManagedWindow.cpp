@@ -8,7 +8,10 @@
 
 namespace WindowDetail {
 
-ManagedWindow::ManagedWindow(QObject *model) : m_model(model) {}
+ManagedWindow::ManagedWindow(std::unique_ptr<QObject> model) : m_model(std::move(model))
+{
+    QQmlEngine::setObjectOwnership(m_model.get(), QQmlEngine::CppOwnership);
+}
 
 ManagedWindow::~ManagedWindow()
 {
@@ -22,12 +25,11 @@ QQuickWindow *ManagedWindow::window() const { return m_window.data(); }
 
 bool ManagedWindow::create(const QVariant &viewModel, const WindowOptions &options, const QUrl &url)
 {
-    if (auto *deactivator = qobject_cast<IDeactivate *>(m_model.data())) {
+    if (auto *deactivator = qobject_cast<IDeactivate *>(m_model.get())) {
         deactivator->subscribeAttemptingDeactivation(this, [this](bool close) {
             if (close) m_closeAttempted = true;
         });
     }
-    QQmlEngine::setObjectOwnership(m_model, QQmlEngine::CppOwnership);
     m_engine = std::make_unique<QQmlApplicationEngine>();
     m_engine->setInitialProperties({{QStringLiteral("viewModel"), viewModel},
                                     {QStringLiteral("visible"), false}});
@@ -39,10 +41,6 @@ bool ManagedWindow::create(const QVariant &viewModel, const WindowOptions &optio
                 << "WindowManager: Window view failed to load or its root is not a window:" << url.toString();
         return false;
     }
-    if (!m_model) {
-        qCWarning(FrameworkLog::window, "WindowManager: Window model was destroyed during view creation");
-        return false;
-    }
     if (options.screen) m_window->setScreen(options.screen);
     if (options.flags) m_window->setFlags(*options.flags);
     if (options.geometry) m_window->setGeometry(*options.geometry);
@@ -51,19 +49,18 @@ bool ManagedWindow::create(const QVariant &viewModel, const WindowOptions &optio
 
 bool ManagedWindow::activateAndShow(const WindowOptions &options)
 {
-    m_bridge = std::make_unique<WindowConductor>(m_window, m_model);
+    m_bridge = std::make_unique<WindowConductor>(m_window, m_model.get());
     connect(m_bridge.get(), &WindowConductor::windowClosed, this, &ManagedWindow::onClosed);
     // 主动销毁引擎前会先释放桥接，只有意外销毁才请求延迟清理。
     auto requestRelease = [this] { emit releaseRequested(); };
-    connect(m_model, &QObject::destroyed, m_bridge.get(), requestRelease);
     connect(m_window, &QObject::destroyed, m_bridge.get(), requestRelease);
 
     m_window->create();
     QPointer<ManagedWindow> self = this;
     m_lifecycleStarted = true;
-    ScreenExtensions::tryActivate(m_model.data());
-    if (!self || !m_window || !m_model) {
-        qCWarning(FrameworkLog::window, "WindowManager: Window or model became unavailable during activation");
+    ScreenExtensions::tryActivate(m_model.get());
+    if (!self || !m_window) {
+        qCWarning(FrameworkLog::window, "WindowManager: Window became unavailable during activation");
         return false;
     }
     if (m_closed) return true;
@@ -89,10 +86,10 @@ void ManagedWindow::onClosed()
 
 void ManagedWindow::closeModel() noexcept
 {
-    if (!m_model || !m_lifecycleStarted || m_closeAttempted) return;
+    if (!m_lifecycleStarted || m_closeAttempted) return;
     m_closeAttempted = true;
     try {
-        ScreenExtensions::tryDeactivate(m_model.data(), true);
+        ScreenExtensions::tryDeactivate(m_model.get(), true);
     } catch (const std::exception &error) {
         qCCritical(FrameworkLog::window).noquote() << "WindowManager: model close failed:" << error.what();
         emit cleanupFailed();

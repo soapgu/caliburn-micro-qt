@@ -18,8 +18,6 @@ qt_add_qml_module(CaliburnMicroQt
         src/FrameworkLog.cpp
         include/CaliburnMicroQt/BootstrapperBase.h
         src/BootstrapperBase.cpp
-        src/RootLifetime.h
-        src/RootLifetime.cpp
         src/WindowViewBinding.h
         src/WindowViewBinding.cpp
         src/WindowConductor.h

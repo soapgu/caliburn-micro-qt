@@ -39,7 +39,7 @@ ViewLocator 和 ViewHost 接受普通 QObject，具体模型类型须声明自�
 - **父 VM 组合子 VM**：父对象接收所需子对象及自己直接使用的服务，不替子对象转交全部底层依赖。View 通过子 VM 属性嵌套装配。
 - **组合根负责创建**：应用集中装配服务和 VM 树；需要按需创建时由应用提供类型化工厂，业务 VM 不访问容器或服务定位器。
 - **所有权与生命周期分别明确**：C++ 持有 VM 树，QML 持有 View 树；View 先于其借用的 VM 销毁。装载或卸载 View 不隐式开始业务，也不隐式删除 VM。
-- **所有权标记由对应入口保证**：Bootstrapper 为其创建的窗口服务和根 VM 设置 CppOwnership，WindowManager 为窗口及弹窗模型设置，Conductor 保护待接管候选并在接管时设置；组合层不重复设置。其他对象按创建和暴露方式处理，详见 [所有权约定](docs/ViewModelBase.md#6-所有权线程与生命周期)。CppOwnership 阻止引擎删除对象，实际释放仍由 RAII、成员存储或 QObject 父子关系负责。
+- **所有权标记由对应入口保证**：Bootstrapper 为其创建的窗口服务设置 CppOwnership，WindowManager 为窗口及弹窗模型设置，Conductor 保护待接管候选并在接管时设置；组合层不重复设置。其他对象按创建和暴露方式处理，详见 [所有权约定](docs/ViewModelBase.md#6-所有权线程与生命周期)。CppOwnership 阻止引擎删除对象，实际释放仍由 RAII、成员存储或 QObject 父子关系负责。
 - **操作显式绑定**：View 手写 enabled 与事件处理器，直接读取 VM 的可用状态并调用方法。VM 和业务用例各自检查职责内的前置条件，按钮禁用只是展示结果。
 
 数据与操作路径：
@@ -88,7 +88,7 @@ flowchart LR
 | ViewHost | QML 组件 | 使用 Loader 定位和加载 View，并注入唯一 viewModel 属性。 |
 | ViewHostState | 公开、可创建的 QML 辅助类型 | 保护 VM 借用并验证 View 注入；页面装配优先使用 ViewHost，见 [公开接口](docs/ViewHost.md#4-借用与所有权)。 |
 | BootstrapperBase | C++ 应用启动基类 | 编排配置、根对象创建、窗口加载、生命周期及退出清理，不依赖 DI 库。 |
-| IWindowManager | 抽象 QObject 服务 | showWindow 借用普通窗口模型；showDialogAsync 接管弹窗模型，以 `QFuture<DialogResult>` 交付结果。 |
+| IWindowManager | 抽象 QObject 服务 | showWindow 接管普通窗口模型；showDialogAsync 接管弹窗模型，以 `QFuture<DialogResult>` 交付结果。 |
 | IInstanceProvider / `InstanceProvider<Injector>` | 固定窗口服务契约与模板实现 | 获取窗口服务，按后端绑定解析共享对象或创建默认 unique_ptr。 |
 | `TypedIoC<Provider>` | 强类型 C++ 门面 | 通过应用的 IoC 别名访问唯一活动 Provider，仅提供 Get/Create。 |
 | IWindowManagerLifecycle | 可选窗口服务能力接口 | Provider 提供的窗口服务须同时实现此接口，供 Bootstrapper 准备退出、释放资源和订阅清理失败。 |
@@ -102,7 +102,7 @@ flowchart LR
 
 ViewModelBase 自身仅提供构造函数、默认虚析构和 protected 模板辅助 `setAndNotify(field, value, &Owner::notifySignal)`。同值不通知，更新先赋值再同步通知；空信号或对象类型不兼容时诊断并拒绝修改。它没有 displayName、字符串通知入口或生命周期状态；QObject 的继承成员继续可用。完整接口、QML 注册与所有权约定见 [ViewModelBase](docs/ViewModelBase.md)。
 
-窗口服务、根工厂和 Conductor 均允许普通 QObject，按 IActivate、IDeactivate、IGuardClose、IChild 选择性参与生命周期。Conductor 默认模板类型为 QObject；IDeactivate 提供带 QObject 上下文的尝试/完成通知订阅。Screen.tryClose 优先委托逻辑 Parent Conductor，否则直接关闭弱关联窗口；窗口先创建绑定，再激活模型并显示。普通窗口借用模型，弹窗消费 unique_ptr；完整接口和消费工程适配说明见 [接口化迁移](docs/接口化迁移.md) 与 [tryClose 窗口直接关闭](docs/tryClose窗口直接关闭.md)。
+窗口服务、根工厂和 Conductor 均允许普通 QObject，按 IActivate、IDeactivate、IGuardClose、IChild 选择性参与生命周期。Conductor 默认模板类型为 QObject；IDeactivate 提供带 QObject 上下文的尝试/完成通知订阅。Screen.tryClose 优先委托逻辑 Parent Conductor，否则直接关闭弱关联窗口；窗口先创建绑定，再激活模型并显示。普通窗口和弹窗均按值接收 `unique_ptr`；完整接口和消费工程适配说明见 [接口化迁移](docs/接口化迁移.md) 与 [tryClose 窗口直接关闭](docs/tryClose窗口直接关闭.md)。
 
 [Screen](docs/ScreenViewModel.md) 初始化一次、同步执行生命周期，提供只读逻辑 Parent。Screen 实现 IActivate、IDeactivate，两个 Conductor 通过共享 ScreenExtensions 按接口驱动子项生命周期；普通 VM 可独立实现其中一个或两个接口。普通 ViewModelBase 默认不实现 IChild；自行声明该接口的 VM 也能接入。QObject 父树负责所有权，逻辑 Parent 由 Conductor 独立维护。
 
@@ -112,7 +112,7 @@ Conductor 用 `unique_ptr` 接管新对象。集合型可以直接调用 `activa
 
 单项 `deactivateItem(item, false)` 普通停用并清空选择，保留 VM 和逻辑 Parent，之后可用 `activateItem(item)` 恢复。单项切换会关闭并回收旧当前项，集合切换会保留旧成员。父级普通停用保留选择。已初始化的父级关闭时，单项关闭当前项并清空选择，集合关闭全部成员并清空集合与选择。未初始化的父级关闭无操作。`getChildren()` 返回借用快照，单项只包含当前项，集合包含全部成员。调用方须在主线程操作，并避免在切换期间重入。详见 [Conductor](docs/Conductor.md)。
 
-showWindow 接受保留具体模型指针类型的 QVariant，View 须以 QQuickWindow 为根；单服务管理一个主窗和多个独立辅助窗。showDialogAsync 接受自定义 QObject 模型，由 C++ 创建独立应用级模态窗口承载 Item View，并通过 QFuture / QPromise 交付一次结果；第三个可选参数 DialogOptions 仅设置原生 title，标题默认空字符串且与正文标题独立；末尾第四个可选参数 context 选择 View，默认 std::nullopt。弹窗统一属于主窗，单服务只允许一个当前弹窗，忙时拒绝新请求，请求者销毁时强制清理。DialogResult 为 `std::optional<bool>`：true 表示接受，false 表示明确取消，空值表示无决定关闭；忙和展示失败以异常交付。不使用嵌套事件循环，完整规则见 [WindowManager](docs/WindowManager.md)。
+`showWindow(std::move(model), options, context)` 接管 `std::unique_ptr<T>`，保留具体类型供 QML 注入，失败也会回收候选。旧调用方和自定义服务请按[下游迁移说明](docs/下游接入.md#普通窗口所有权迁移)更新并重新编译，View 须以 QQuickWindow 为根；单服务管理一个主窗和多个独立辅助窗。showDialogAsync 接受自定义 QObject 模型，由 C++ 创建独立应用级模态窗口承载 Item View，并通过 QFuture / QPromise 交付一次结果；第三个可选参数 DialogOptions 仅设置原生 title，标题默认空字符串且与正文标题独立；末尾第四个可选参数 context 选择 View，默认 std::nullopt。弹窗统一属于主窗，单服务只允许一个当前弹窗，忙时拒绝新请求，请求者销毁时强制清理。DialogResult 为 `std::optional<bool>`：true 表示接受，false 表示明确取消，空值表示无决定关闭；忙和展示失败以异常交付。不使用嵌套事件循环，完整规则见 [WindowManager](docs/WindowManager.md)。
 
 activateItem、deactivateItem、closeItem、tryClose 是 void 请求，无完成回调。激活看 activationProcessed，实际停用/关闭看 deactivated(close)，方法返回不保证完成。默认策略检查 getChildren 快照后汇总，单项只有当前项，集合包含全部成员；拒绝时不部分关闭。关闭许可采用 CM 风格的直接回调，不支持重叠请求、重复回调或等待期间修改参与对象。主窗口关闭与根 tryClose 接入同一守卫链，退出时根关闭收尾和 onExit 各执行一次；onStartup 与 onExit 均为 void 钩子，正常退出钩子在 aboutToQuit 执行。完整契约见 [关闭守卫](docs/关闭守卫.md) 和 [Bootstrapper](docs/Bootstrapper.md)。
 
@@ -160,7 +160,7 @@ Shell 是本项目的应用入口命名约定，与 qt-snake-lab 的入口命名
 
 新增 [examples/multiscreen](examples/multiscreen/README.md)，构建目标为 `CaliburnMultiScreenApp`。默认在满足条件的麒麟 X11 四屏环境跨屏显示，否则打开两个普通预览窗口；支持 `--strict-screens` 和 `--auto-close 5`。
 
-主窗保留退出按钮，无 Esc 退出逻辑。关闭辅助窗不影响主窗。主窗成功关闭后，Bootstrapper 结束事件循环，辅助窗守卫不会阻止退出。执行 `onExit()` 时仍保留主窗和未独立关闭的辅助窗资源，事件循环返回后统一释放。窗口配置通过 WindowOptions 传入，Bootstrapper 保留一个根 VM，辅助窗由同一窗口服务管理。接口见 [WindowManager](docs/WindowManager.md)，验证见 [多窗口与多屏示例验收记录](docs/验收/多窗口与多屏示例验收记录.md)。
+主窗保留退出按钮，无 Esc 退出逻辑。关闭辅助窗不影响主窗。主窗成功关闭后，Bootstrapper 结束事件循环，辅助窗守卫不会阻止退出。执行 `onExit()` 时仍保留主窗和未独立关闭的辅助窗资源，事件循环返回后统一释放。窗口配置通过 WindowOptions 传入，主窗和辅助窗各自由对应的 ManagedWindow 持有模型。接口见 [WindowManager](docs/WindowManager.md)，验证见 [多窗口与多屏示例验收记录](docs/验收/多窗口与多屏示例验收记录.md)。
 
 ## 技术要求与边界
 

@@ -4,7 +4,8 @@
 #include <CaliburnMicroQt/WindowOptions.h>
 #include <CaliburnMicroQt/IInstanceProvider.h>
 #include <QHash>
-#include <QVariant>
+#include <CaliburnMicroQt/IWindowManager.h>
+#include <QPointer>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -12,10 +13,8 @@
 #include <utility>
 
 class QGuiApplication;
-class IWindowManager;
 class IWindowManagerLifecycle;
 namespace IoCDetail { class Binding; }
-namespace BootstrapDetail { class RootLifetime; }
 
 // 根窗口角色固定为 Primary，其余设置委托窗口服务。
 struct RootViewOptions { WindowOptions window; };
@@ -54,7 +53,16 @@ protected:
         if (!factory)
             return fail(QStringLiteral("Root factory must not be empty"));
 
-        m_factories.insert(type, std::move(factory));
+        // 在 T 仍然可知时转交所有权，QML 的 required 属性收到具体类型的指针。
+        m_factories.insert(type, [this, factory = std::move(factory)](
+                const WindowOptions &options, const std::optional<QString> &context) {
+            auto model = factory(m_windowManager);
+            if (m_display != DisplayState::Showing) return false; // 工厂重入。
+            QPointer<QObject> observer = model.get();
+            if (!m_windowManager->showWindow(std::move(model), options, context)) return false;
+            observeRootWindow(observer);
+            return true;
+        });
         return true;
     }
 
@@ -63,33 +71,27 @@ protected:
                                          const std::optional<QString> &context = std::nullopt)
     {
         static_assert(std::is_base_of_v<QObject, T>, "根模型必须继承 QObject");
-        // 保留 QML required 属性所需的具体指针类型。
-        return displayRootView(&T::staticMetaObject, [](QObject *model) {
-            return QVariant::fromValue(static_cast<T *>(model));
-        }, options, context);
+        return displayRootView(&T::staticMetaObject, options, context);
     }
 
 private:
     enum class State { Ready, Configuring, ResolvingServices, Starting, Running, Stopping, Stopped };
-    enum class ExitMode { NotifyApplication, CleanupOnly };
-    using RootFactory = std::function<std::unique_ptr<QObject>(std::shared_ptr<IWindowManager>)>;
+    enum class DisplayState { NotRequested, Showing, Shown, Failed };
+    using RootFactory = std::function<bool(const WindowOptions &, const std::optional<QString> &)>;
 
     bool initialize();
     bool selectWindowService(std::shared_ptr<IWindowManager> service);
-    void disconnectWindowService() noexcept;
-    void prepareWindows() noexcept;
-    bool displayRootView(const QMetaObject *type, QVariant (*typedModel)(QObject *),
-                         RootViewOptions options, const std::optional<QString> &context);
+    bool displayRootView(const QMetaObject *type, RootViewOptions options,
+                         const std::optional<QString> &context);
+    void observeRootWindow(QObject *model);
     bool fail(const QString &message) const;
-    void notifyExit() noexcept;
-    void prepareExit(ExitMode mode) noexcept;
+    void prepareExit() noexcept;
     void releaseResources() noexcept;
-    void shutdown(ExitMode mode) noexcept;
 
     QGuiApplication &m_app;
     State m_state = State::Ready;
     QHash<const QMetaObject *, RootFactory> m_factories;
-    std::unique_ptr<BootstrapDetail::RootLifetime> m_root;
+    DisplayState m_display = DisplayState::NotRequested;
     std::shared_ptr<IWindowManager> m_windowManager;
     IWindowManagerLifecycle *m_windowLifecycle = nullptr; // 借用同一服务的能力。
     std::shared_ptr<IInstanceProvider> m_instanceProvider;
@@ -97,5 +99,4 @@ private:
     QMetaObject::Connection m_windowClosedConnection;
     QMetaObject::Connection m_windowCleanupConnection;
     bool m_cleanupFailed = false;
-    bool m_exitNotified = false;
 };

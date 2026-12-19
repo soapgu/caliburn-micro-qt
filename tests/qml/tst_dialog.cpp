@@ -59,9 +59,11 @@ private slots:
 
     void homeAcceptCancelAndModalInput() {
         auto windows = std::make_shared<WindowManager>();
-        auto shell = buildShell(windows); shell->activate(); shell->home()->add(3);
+        auto root = buildShell(windows);
+        QPointer<ShellViewModel> shell = root.get();
+        shell->activate(); shell->home()->add(3);
         WindowCleanup cleanup{*windows};
-        auto *window = showManagedWindow(*windows, shell.get()); QVERIFY(window);
+        auto *window = showManagedWindow(*windows, std::move(root)); QVERIFY(window);
         QSignalSpy warnings(qmlEngine(window), &QQmlEngine::warnings);
         QVERIFY(QTest::qWaitForWindowExposed(window));
         auto *input = window->findChild<QQuickItem *>("focusInput"); QVERIFY(input);
@@ -97,9 +99,11 @@ private slots:
     }
     void escapeAndPageDeactivation() {
         auto windows = std::make_shared<WindowManager>();
-        auto shell = buildShell(windows); shell->activate(); shell->home()->add(2);
+        auto root = buildShell(windows);
+        QPointer<ShellViewModel> shell = root.get();
+        shell->activate(); shell->home()->add(2);
         WindowCleanup cleanup{*windows};
-        auto *window = showManagedWindow(*windows, shell.get()); QVERIFY(window);
+        auto *window = showManagedWindow(*windows, std::move(root)); QVERIFY(window);
         QVERIFY(QTest::qWaitForWindowExposed(window));
         shell->home()->reset();
         QTRY_VERIFY(windows->busy());
@@ -117,9 +121,11 @@ private slots:
     }
     void detailConfirmationAndFocus() {
         auto windows = std::make_shared<WindowManager>();
-        auto shell = buildShell(windows); shell->activate(); shell->home()->add(2);
+        auto root = buildShell(windows);
+        QPointer<ShellViewModel> shell = root.get();
+        shell->activate(); shell->home()->add(2);
         WindowCleanup cleanup{*windows};
-        auto *window = showManagedWindow(*windows, shell.get()); QVERIFY(window);
+        auto *window = showManagedWindow(*windows, std::move(root)); QVERIFY(window);
         QVERIFY(QTest::qWaitForWindowExposed(window));
         window->requestActivate(); QVERIFY(QTest::qWaitForWindowActive(window));
         shell->showDetail();
@@ -150,9 +156,11 @@ private slots:
 
     void customVmAndViewBeforeVmDestruction() {
         auto windows = std::make_shared<WindowManager>();
-        auto shell = buildShell(windows); shell->activate();
+        auto root = buildShell(windows);
+        QPointer<ShellViewModel> shell = root.get();
+        shell->activate();
         WindowCleanup cleanup{*windows};
-        auto *window = showManagedWindow(*windows, shell.get()); QVERIFY(window);
+        auto *window = showManagedWindow(*windows, std::move(root)); QVERIFY(window);
         QVERIFY(QTest::qWaitForWindowExposed(window));
         auto *manager = windows.get();
         auto vm = std::make_unique<CustomDialogViewModel>();
@@ -173,9 +181,10 @@ private slots:
     }
     void contentGeometryAndCreationContext() {
         auto windows = std::make_shared<WindowManager>();
-        auto shell = buildShell(windows);
+        auto root = buildShell(windows);
+        QPointer<ShellViewModel> shell = root.get();
         WindowCleanup cleanup{*windows};
-        auto *owner = showManagedWindow(*windows, shell.get()); QVERIFY(owner);
+        auto *owner = showManagedWindow(*windows, std::move(root)); QVERIFY(owner);
         DialogOptions options;
         options.title = QStringLiteral("创建时标题");
         options.backgroundColor = QColor("#F2F4F6");
@@ -205,9 +214,11 @@ private slots:
     void loadFailures() {
         QFETCH(int, kind);
         auto windows = std::make_shared<WindowManager>();
-        auto shell = buildShell(windows); shell->activate();
+        auto root = buildShell(windows);
+        QPointer<ShellViewModel> shell = root.get();
+        shell->activate();
         WindowCleanup cleanup{*windows};
-        auto *window = showManagedWindow(*windows, shell.get()); QVERIFY(window);
+        auto *window = showManagedWindow(*windows, std::move(root)); QVERIFY(window);
         std::unique_ptr<ScreenViewModel> vm;
         if (kind == 0) vm = std::make_unique<MissingDialog>();
         if (kind == 1) vm = std::make_unique<NonVisualDialog>();
@@ -221,15 +232,17 @@ private slots:
     }
     void releasingWindowsCompletesRequest() {
         auto windows = std::make_shared<WindowManager>();
-        auto shell = buildShell(windows); shell->activate();
+        auto root = buildShell(windows);
+        QPointer<ShellViewModel> shell = root.get();
+        shell->activate();
         WindowCleanup cleanup{*windows};
-        QVERIFY(showManagedWindow(*windows, shell.get()));
+        QVERIFY(showManagedWindow(*windows, std::move(root)));
         auto *manager = windows.get();
         auto future = manager->showDialogAsync(std::make_unique<CustomDialogViewModel>(), shell.get());
         windows->releaseWindows();
         QTRY_VERIFY(future.isFinished());
         QCOMPARE(future.result(), DialogResult{});
-        QVERIFY(!manager->busy()); shell->deactivate(true);
+        QVERIFY(!manager->busy()); QVERIFY(!shell);
     }
 };
 QTEST_MAIN(DialogTests)

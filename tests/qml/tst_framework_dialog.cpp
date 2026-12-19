@@ -53,10 +53,9 @@ private slots:
         QFETCH(bool, viaInterface);
         QFETCH(bool, withOptions);
         QFETCH(QString, title);
-        ScreenViewModel root;
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        auto *owner = showManagedWindow(manager, &root);
+        auto *owner = showManagedWindow(manager, std::make_unique<ScreenViewModel>());
         QVERIFY(owner);
         QObject requester;
         auto model = confirmation();
@@ -110,10 +109,9 @@ private slots:
         auto palette = originalPalette;
         palette.setColor(QPalette::Window, QColor("#425364"));
         QGuiApplication::setPalette(palette);
-        ScreenViewModel root;
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        auto *owner = showManagedWindow(manager, &root);
+        auto *owner = showManagedWindow(manager, std::make_unique<ScreenViewModel>());
         QVERIFY(owner);
         QObject requester;
         // 同一服务先后使用指定、默认、另一指定和默认颜色，检查配置不会残留。
@@ -142,7 +140,6 @@ private slots:
 
     void registryMapping()
     {
-        ScreenViewModel root;
         WindowManager manager;
         auto model = confirmation();
         const QUrl defaultUrl(QStringLiteral("qrc:/qt/qml/Caliburn/Micro/Qt/ConfirmActionView.qml"));
@@ -191,7 +188,7 @@ private slots:
         QVERIFY(ViewLocator::freeze());
         QTest::ignoreMessage(QtWarningMsg, "ViewLocator: registration rejected after freeze");
         QVERIFY(!ViewLocator::registerView<ConfirmActionViewModel>(defaultUrl));
-        auto *window = showManagedWindow(manager, &root);
+        auto *window = showManagedWindow(manager, std::make_unique<ScreenViewModel>());
         QVERIFY(window);
         QObject requester;
         auto *vm = model.get();
@@ -221,17 +218,17 @@ private slots:
 
     void managedWindowsKeepBusinessLayout()
     {
-        ScreenViewModel firstModel, secondModel, rejectedModel;
+        auto secondModel = std::make_unique<ScreenViewModel>();
+        QPointer<ScreenViewModel> secondObserver = secondModel.get();
         WindowManager manager, other;
-        auto *first = showManagedWindow(manager, &firstModel);
-        auto *second = showManagedWindow(other, &secondModel);
+        auto *first = showManagedWindow(manager, std::make_unique<ScreenViewModel>());
+        auto *second = showManagedWindow(other, std::move(secondModel));
         QVERIFY(first && second && first != second);
         auto *layout = first->findChild<QQuickItem *>(QStringLiteral("businessLayout"));
         QVERIFY(layout);
         const QSizeF businessSize(layout->width(), layout->height());
         QVERIFY(!first->findChild<QQuickItem *>(QStringLiteral("dialogHost")));
-        QVERIFY(!manager.showWindow(QVariant::fromValue(&rejectedModel)));
-        QVERIFY(!rejectedModel.isInitialized());
+        QVERIFY(!manager.showWindow(std::make_unique<ScreenViewModel>()));
         QObject requester;
         auto future = manager.showDialogAsync(confirmation(), &requester);
         QVERIFY(dialogWindow(first));
@@ -242,7 +239,7 @@ private slots:
         QCOMPARE(future.result(), DialogResult{});
         QCOMPARE(QSizeF(layout->width(), layout->height()), businessSize);
         manager.releaseWindows();
-        QVERIFY(second->isVisible() && secondModel.isActive());
+        QVERIFY(second->isVisible() && secondObserver && secondObserver->isActive());
     }
 
     void oldManualHostIsUnavailable()
@@ -263,9 +260,8 @@ private slots:
     void destructionCompletesRequest()
     {
         QFETCH(QString, kind);
-        ScreenViewModel root;
         auto manager = std::make_unique<WindowManager>();
-        QPointer<QQuickWindow> window = showManagedWindow(*manager, &root);
+        QPointer<QQuickWindow> window = showManagedWindow(*manager, std::make_unique<ScreenViewModel>());
         auto requester = std::make_unique<QObject>();
         QVERIFY(window);
         auto model = confirmation();

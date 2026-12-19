@@ -1,5 +1,6 @@
 #include <CaliburnMicroQt/WindowManager.h>
 #include <CaliburnMicroQt/ViewLocator.h>
+#include <CaliburnMicroQt/IChild.h>
 #include "DialogSession.h"
 #include "FrameworkLog.h"
 #include "ManagedWindow.h"
@@ -44,16 +45,21 @@ QQuickWindow *WindowManager::windowFor(QObject *viewModel) const
     return managed ? managed->window() : nullptr;
 }
 
-bool WindowManager::showWindow(const QVariant &viewModel, const WindowOptions &options,
-                               const std::optional<QString> &context)
+bool WindowManager::showWindowCore(std::unique_ptr<QObject> candidate, const QVariant &typedModel,
+                                   const WindowOptions &options, const std::optional<QString> &context)
 {
+    auto *model = candidate.get();
+    if (model && model->thread() != QThread::currentThread()) {
+        candidate.release()->deleteLater();
+        return failWindow(QStringLiteral("Window model belongs to another thread"));
+    }
     if (QThread::currentThread() != thread())
         return failWindow(QStringLiteral("Showing a window requires the service thread"));
-    auto *model = viewModel.value<QObject *>();
-    if (!model || model->thread() != thread())
-        return failWindow(QStringLiteral("Window model must be a QObject on the service thread"));
+    auto *child = qobject_cast<IChild *>(model);
+    if (!model || model->parent() || (child && child->parentViewModel()))
+        return failWindow(QStringLiteral("Window model must be non-null and have no parent"));
     const bool primary = options.role == WindowRole::Primary;
-    if (m_destroying || m_releasing || busy()
+    if (m_destroying || m_releasing || m_prepared || busy()
             || (primary && (m_managedWindow || m_window))
             || (!primary && (!m_managedWindow || m_managedWindow->isClosed() || !m_window)))
         return failWindow(QStringLiteral("Primary window unavailable, already registered, or window service busy"));
@@ -66,7 +72,7 @@ bool WindowManager::showWindow(const QVariant &viewModel, const WindowOptions &o
     if (url.isEmpty() || (url.scheme() != QStringLiteral("qrc") && !url.isLocalFile()))
         return failWindow(QStringLiteral("Window view must have a local or qrc mapping"));
 
-    auto entry = std::make_unique<ManagedWindow>(model);
+    auto entry = std::make_unique<ManagedWindow>(std::move(candidate));
     QPointer<ManagedWindow> managed = entry.get();
     connect(managed, &ManagedWindow::closed, this, [this, managed] { managedWindowClosed(managed); });
     connect(managed, &ManagedWindow::cleanupFailed, this, &WindowManager::windowCleanupFailed);
@@ -79,7 +85,7 @@ bool WindowManager::showWindow(const QVariant &viewModel, const WindowOptions &o
     auto rollback = qScopeGuard([&] {
         if (managed) releaseManagedWindow(managed);
     });
-    if (!managed->create(viewModel, options, url)) return false;
+    if (!managed->create(typedModel, options, url)) return false;
     // 激活钩子可使用主窗及其引擎打开弹窗。
     if (primary && !attachToWindow(managed->window()))
         return failWindow(QStringLiteral("Failed to attach the managed window"));
@@ -97,6 +103,7 @@ void WindowManager::managedWindowClosed(ManagedWindow *managed)
     if (managed == m_managedWindow.get()) {
         // 普通窗口资源保留到 releaseWindows()，供 onExit 使用。
         if (m_dialogSession) m_dialogSession->cancel();
+        emit primaryWindowClosed();
     } else {
         QMetaObject::invokeMethod(managed, [this, managed] { releaseManagedWindow(managed); }, Qt::QueuedConnection);
     }
@@ -117,10 +124,15 @@ void WindowManager::prepareForShutdown()
         failWindow(QStringLiteral("Shutdown preparation requires the service thread"));
         return;
     }
+    if (m_prepared) return;
+    m_prepared = true;
+    QScopedValueRollback releasing(m_releasing, true);
     if (m_managedWindow) m_managedWindow->detach();
     for (const auto &entry : m_auxiliaryWindows)
         entry->detach();
     detachFromWindow();
+    // 外部 exit() 可绕过 Close 事件。主模型在 onExit 前停用，View 仍存活。
+    if (m_managedWindow) m_managedWindow->closeModel();
 }
 
 void WindowManager::releaseManagedWindow(ManagedWindow *managed)
@@ -155,9 +167,11 @@ void WindowManager::releaseWindows()
     }
     if (m_releasing) return;
     QScopedValueRollback releasing(m_releasing, true);
-    prepareForShutdown();
+    // 派生服务可能在准备阶段抛出异常，最终释放只补齐基类自身的清理。
+    if (!m_prepared) WindowManager::prepareForShutdown();
     if (m_managedWindow) releaseManagedWindow(m_managedWindow.get());
     else releaseAuxiliaryWindows();
+    m_prepared = false;
 }
 
 bool WindowManager::attachToWindow(QQuickWindow *window)

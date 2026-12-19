@@ -37,12 +37,13 @@ inline QQuickWindow *managedWindow(QObject *model)
 }
 
 template<class Model>
-QQuickWindow *showManagedWindow(WindowManager &manager, Model *model)
+QQuickWindow *showManagedWindow(WindowManager &manager, std::unique_ptr<Model> model)
 {
-    return manager.showWindow(QVariant::fromValue(model)) ? managedWindow(model) : nullptr;
+    QPointer<Model> observer = model.get();
+    return manager.showWindow(std::move(model)) ? manager.windowFor(observer) : nullptr;
 }
 
-// 在借用的根 VM 离开作用域前释放窗口，断言提前返回时同样执行。
+// 即使断言提前返回也要打破窗口服务与业务模型之间的持有环。
 struct WindowCleanup
 {
     WindowManager &manager;

@@ -51,7 +51,8 @@ void AppBootstrapper::onStartup()
     QPointer<QQuickWindow> main = m_windows->windowFor(m_shell);
     if (!main || !main->isVisible()) return;
     watchWindow(main, false);
-    m_display = std::make_unique<DisplayViewModel>(m_layout.fourScreen);
+    auto displayModel = std::make_unique<DisplayViewModel>(m_layout.fourScreen);
+    m_display = displayModel.get();
     WindowOptions displayOptions;
     displayOptions.role = WindowRole::Auxiliary;
     displayOptions.screen = screens[m_layout.fourScreen ? 1 : 0];
@@ -60,13 +61,13 @@ void AppBootstrapper::onStartup()
     if (m_layout.fourScreen) displayOptions.flags = Qt::Window | Qt::FramelessWindowHint
         | Qt::WindowStaysOnTopHint | Qt::X11BypassWindowManagerHint
         | Qt::WindowDoesNotAcceptFocus | Qt::WindowTransparentForInput;
-    if (!m_windows->showWindow(QVariant::fromValue(m_display.get()), displayOptions))
+    if (!m_windows->showWindow(std::move(displayModel), displayOptions))
         throw std::runtime_error("Failed to show the auxiliary display window");
-    QPointer<QQuickWindow> display = m_windows->windowFor(m_display.get());
+    QPointer<QQuickWindow> display = m_windows->windowFor(m_display.data());
     watchWindow(display, true);
     connect(m_windows.get(), &IWindowManager::windowClosed, this, [this](QObject *model) {
         // 辅窗关闭只影响诊断状态，不触发根窗关闭，也不自动重建。
-        if (model == m_display.get()) m_displayClosed = true;
+        if (model == m_display.data()) m_displayClosed = true;
     });
     main->requestActivate();
     if (m_verifyRendering) QTimer::singleShot(1500, this, [this, main, display] {

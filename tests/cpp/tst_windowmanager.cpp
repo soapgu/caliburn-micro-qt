@@ -63,7 +63,7 @@ class UnmappedDialog : public ScreenViewModel { Q_OBJECT };
 class LegacyWindowManager : public IWindowManager
 {
 public:
-    bool showWindow(const QVariant &, const WindowOptions &,
+    bool showWindowCore(std::unique_ptr<QObject>, const QVariant &, const WindowOptions &,
                     const std::optional<QString> &) override { return false; }
     QQuickWindow *windowFor(QObject *) const override { return nullptr; }
     bool busy() const override { return false; }
@@ -113,26 +113,33 @@ private slots:
         service = &legacy;
         QVERIFY(!qobject_cast<IWindowManagerLifecycle *>(service));
         QVERIFY(!service->busy() && !service->currentDialog());
-        QVERIFY(!service->showWindow({}));
+        QVERIFY(!service->showWindow(std::make_unique<WindowProbe>()));
         auto result = service->showDialogAsync(std::make_unique<QObject>(), nullptr);
         QVERIFY(result.isFinished());
         QCOMPARE(result.result(), DialogResult{});
     }
     void lifecyclePreparationAndRelease() {
-        WindowProbe primary, auxiliary;
+        QStringList destroyed;
+        auto primaryOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> primary = primaryOwner.get();
+        auto auxiliaryOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> auxiliary = auxiliaryOwner.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
         auto *lifecycle = qobject_cast<IWindowManagerLifecycle *>(static_cast<IWindowManager *>(&manager));
         QVERIFY(lifecycle);
-        QVERIFY(manager.showWindow(QVariant::fromValue(&primary)));
+        QVERIFY(manager.showWindow(std::move(primaryOwner)));
         WindowOptions options; options.role = WindowRole::Auxiliary;
-        QVERIFY(manager.showWindow(QVariant::fromValue(&auxiliary), options));
-        QPointer<QQuickWindow> root = manager.windowFor(&primary);
-        QPointer<QQuickWindow> extra = manager.windowFor(&auxiliary);
-        QPointer<QObject> rootModel = &primary, extraModel = &auxiliary;
-        QSignalSpy rootCloses(&primary, &ScreenViewModel::attemptingDeactivation);
-        QSignalSpy extraCloses(&auxiliary, &ScreenViewModel::attemptingDeactivation);
-        auto future = manager.showDialogAsync(std::make_unique<DialogProbe>(), &primary);
+        QVERIFY(manager.showWindow(std::move(auxiliaryOwner), options));
+        QPointer<QQuickWindow> root = manager.windowFor(primary.data());
+        QPointer<QQuickWindow> extra = manager.windowFor(auxiliary.data());
+        connect(extra, &QObject::destroyed, &manager, [&] { destroyed << "aux.view"; });
+        connect(auxiliary, &QObject::destroyed, &manager, [&] { destroyed << "aux.vm"; });
+        connect(root, &QObject::destroyed, &manager, [&] { destroyed << "main.view"; });
+        connect(primary, &QObject::destroyed, &manager, [&] { destroyed << "main.vm"; });
+        QSignalSpy rootCloses(primary.data(), &ScreenViewModel::attemptingDeactivation);
+        QSignalSpy extraCloses(auxiliary.data(), &ScreenViewModel::attemptingDeactivation);
+        auto future = manager.showDialogAsync(std::make_unique<DialogProbe>(), primary.data());
         QPointer<QObject> dialog = manager.currentDialog();
         QPointer<QQuickWindow> modal = dialogWindow(root);
         QVERIFY(dialog && modal && manager.busy());
@@ -141,12 +148,14 @@ private slots:
         QCOMPARE(future.result(), DialogResult{});
         QVERIFY(!modal && !manager.busy() && !manager.currentDialog());
         QTRY_VERIFY(!dialog); // VM 按既有 finish() 逻辑延迟回收，窗口同步释放。
-        QVERIFY(root && extra && rootModel && extraModel);
-        QCOMPARE(rootCloses.count(), 0);
+        QVERIFY(root && extra && primary && auxiliary);
+        QCOMPARE(rootCloses.count(), 1);
+        QVERIFY(!primary->isActive() && auxiliary->isActive());
         QCOMPARE(extraCloses.count(), 0);
         lifecycle->prepareForShutdown();
         lifecycle->releaseWindows();
-        QVERIFY(!root && !extra && rootModel && extraModel);
+        QVERIFY(!root && !extra && !primary && !auxiliary);
+        QCOMPARE(destroyed, QStringList({"aux.view", "aux.vm", "main.view", "main.vm"}));
         QCOMPARE(rootCloses.count(), 1);
         QCOMPARE(extraCloses.count(), 1);
         lifecycle->prepareForShutdown();
@@ -155,21 +164,26 @@ private slots:
         QCOMPARE(extraCloses.count(), 1);
     }
     void lifecycleFailureSubscriptions() {
-        WindowProbe primary, failing, healthy;
-        failing.failClose = true;
+        auto primaryOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> primary = primaryOwner.get();
+        auto failingOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> failing = failingOwner.get();
+        auto healthyOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> healthy = healthyOwner.get();
+        failing->failClose = true;
         WindowManager manager;
         WindowCleanup cleanup{manager};
         auto *lifecycle = qobject_cast<IWindowManagerLifecycle *>(static_cast<IWindowManager *>(&manager));
         QVERIFY(lifecycle);
-        QVERIFY(manager.showWindow(QVariant::fromValue(&primary)));
+        QVERIFY(manager.showWindow(std::move(primaryOwner)));
         WindowOptions options; options.role = WindowRole::Auxiliary;
-        QVERIFY(manager.showWindow(QVariant::fromValue(&failing), options));
-        QVERIFY(manager.showWindow(QVariant::fromValue(&healthy), options));
-        QPointer<QQuickWindow> root = manager.windowFor(&primary);
-        QPointer<QQuickWindow> broken = manager.windowFor(&failing);
-        QPointer<QQuickWindow> other = manager.windowFor(&healthy);
+        QVERIFY(manager.showWindow(std::move(failingOwner), options));
+        QVERIFY(manager.showWindow(std::move(healthyOwner), options));
+        QPointer<QQuickWindow> root = manager.windowFor(primary.data());
+        QPointer<QQuickWindow> broken = manager.windowFor(failing.data());
+        QPointer<QQuickWindow> other = manager.windowFor(healthy.data());
         QSignalSpy failed(&manager, &WindowManager::windowCleanupFailed);
-        QSignalSpy attempted(&failing, &ScreenViewModel::attemptingDeactivation);
+        QSignalSpy attempted(failing.data(), &ScreenViewModel::attemptingDeactivation);
         int calls = 0, disconnectedCalls = 0, destroyedContextCalls = 0;
         const auto active = lifecycle->subscribeWindowCleanupFailed(this, [&] { ++calls; });
         QVERIFY(active);
@@ -186,7 +200,7 @@ private slots:
         QCOMPARE(disconnectedCalls, 0);
         QCOMPARE(destroyedContextCalls, 0);
         QVERIFY(!root && !broken && !other);
-        QVERIFY(!primary.isActive() && !healthy.isActive());
+        QVERIFY(!primary && !healthy && !failing);
         lifecycle->prepareForShutdown();
         lifecycle->releaseWindows();
         QCOMPARE(calls, 1);
@@ -217,18 +231,19 @@ private slots:
         QCoreApplication::processEvents();
         QCOMPARE(calls, 0);
     }
-    // 普通窗口独立于 Bootstrapper；借用 VM、执行守卫并负责正常关闭生命周期。
+    // 普通窗口独立于 Bootstrapper；接管 VM、执行守卫并负责正常关闭生命周期。
     void normalWindowWithoutBootstrapper() {
         WindowManager manager;
         IWindowManager &service = manager;
-        auto vm = std::make_unique<WindowProbe>();
+        auto vmOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> vm = vmOwner.get();
         vm->deferred = true;
-        QSignalSpy deactivated(vm.get(), &ScreenViewModel::deactivated);
-        QVERIFY(service.showWindow(QVariant::fromValue(vm.get())));
+        QSignalSpy deactivated(vm.data(), &ScreenViewModel::deactivated);
+        QVERIFY(service.showWindow(std::move(vmOwner)));
         QVERIFY(vm->isActive());
-        QVERIFY(!ViewModelLifetime::find(vm.get()));
+        QVERIFY(!ViewModelLifetime::find(vm.data()));
         QVERIFY(!manager.busy() && !manager.currentDialog());
-        QPointer<QQuickWindow> window = ordinaryWindow(vm.get());
+        QPointer<QQuickWindow> window = ordinaryWindow(vm.data());
         QVERIFY(window && window->isVisible());
         QObject requester;
         auto dialog = manager.showDialogAsync(std::make_unique<DialogProbe>(), &requester);
@@ -249,26 +264,27 @@ private slots:
         QVERIFY(!vm->isActive());
         manager.releaseWindows();
         QVERIFY(!window);
-        QVERIFY(vm); // 服务不删除借用的普通窗口 VM。
+        QVERIFY(!vm);
     }
     void activationSeesBoundHiddenViewAndCanOpenDialog() {
-        WindowProbe vm;
+        auto vmOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> vm = vmOwner.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
         QFuture<DialogResult> future;
-        vm.activationAction = [&] {
-            auto *window = ordinaryWindow(&vm);
+        vm->activationAction = [&] {
+            auto *window = ordinaryWindow(vm.data());
             QVERIFY(window);
             QVERIFY(!window->isVisible());
             QVERIFY(window->handle());
             QVERIFY(!window->property("initializedAtCreation").toBool());
             QVERIFY(!window->property("activeAtCreation").toBool());
-            future = manager.showDialogAsync(std::make_unique<DialogProbe>(), &vm);
+            future = manager.showDialogAsync(std::make_unique<DialogProbe>(), vm.data());
             QVERIFY(manager.busy() && manager.currentDialog());
             QVERIFY(dialogWindow(window));
         };
-        QVERIFY(manager.showWindow(QVariant::fromValue(&vm)));
-        QVERIFY(ordinaryWindow(&vm)->isVisible());
+        QVERIFY(manager.showWindow(std::move(vmOwner)));
+        QVERIFY(ordinaryWindow(vm.data())->isVisible());
         auto *dialog = qobject_cast<ScreenViewModel *>(manager.currentDialog());
         QVERIFY(dialog);
         dialog->tryClose(true);
@@ -277,66 +293,72 @@ private slots:
     }
 
     void ordinaryCloseDuringActivation() {
-        WindowProbe vm;
+        auto vmOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> vm = vmOwner.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        vm.activationAction = [&] { vm.tryClose(true); };
-        QSignalSpy closed(&vm, &ScreenViewModel::deactivated);
-        QVERIFY(manager.showWindow(QVariant::fromValue(&vm)));
-        QPointer<QQuickWindow> window = ordinaryWindow(&vm);
+        vm->activationAction = [&] { vm->tryClose(true); };
+        QSignalSpy closed(vm.data(), &ScreenViewModel::deactivated);
+        QVERIFY(manager.showWindow(std::move(vmOwner)));
+        QPointer<QQuickWindow> window = ordinaryWindow(vm.data());
         QVERIFY(window);
         QTRY_VERIFY(!window->isVisible());
-        QCOMPARE(vm.checks, 1);
+        QCOMPARE(vm->checks, 1);
         QCOMPARE(closed.count(), 1);
-    }
-
-    void duplicateWindowBindingRejectedBeforeActivation() {
-        WindowProbe vm;
-        WindowManager first, second;
-        WindowCleanup firstCleanup{first}, secondCleanup{second};
-        QVERIFY(first.showWindow(QVariant::fromValue(&vm)));
-        auto *original = ordinaryWindow(&vm);
-        QVERIFY(!second.showWindow(QVariant::fromValue(&vm)));
-        QVERIFY(vm.isActive() && original->isVisible());
-        vm.tryClose();
-        QTRY_VERIFY(!original->isVisible());
-        QCOMPARE(vm.checks, 1);
-    }
-
-    void normalWindowPreservesLogicalParent() {
-        Conductor<ScreenViewModel> conductor;
-        conductor.activateItem(std::make_unique<WindowProbe>());
-        auto *child = conductor.activeItem();
-        QVERIFY(child && child->parentViewModel() == &conductor);
-        WindowManager manager;
-        QVERIFY(manager.showWindow(QVariant::fromValue(child)));
-        QVERIFY(child->isActive() && manager.windowFor(child));
-        QCOMPARE(child->parentViewModel(), &conductor);
-        manager.releaseWindows();
-        QCOMPARE(child->parentViewModel(), &conductor);
     }
 
     void normalWindowRejectsWithoutActivating() {
         WindowManager manager;
-        QVERIFY(!manager.showWindow({}));
-        QVERIFY(!manager.showWindow(QVariant::fromValue(QStringLiteral("无效类型"))));
-        WindowProbe vm;
-        QVERIFY(manager.showWindow(QVariant::fromValue(&vm)));
-        WindowProbe second;
-        QVERIFY(!manager.showWindow(QVariant::fromValue(&second)));
-        QVERIFY(!second.isInitialized() && vm.isActive());
-        manager.releaseWindows();
+        WindowCleanup cleanup{manager};
+        QVERIFY(!manager.showWindow(std::unique_ptr<WindowProbe>{}));
+        QObject parent;
+        auto child = std::make_unique<WindowProbe>();
+        child->setParent(&parent);
+        QVERIFY(!manager.showWindow(std::move(child)));
+        QVERIFY(parent.children().isEmpty());
+        auto vm = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> guard = vm.get();
+        QVERIFY(manager.showWindow(std::move(vm)));
+        auto second = std::make_unique<WindowProbe>();
+        QSignalSpy initialized(second.get(), &ScreenViewModel::isInitializedChanged);
+        QPointer<WindowProbe> rejected = second.get();
+        QVERIFY(!manager.showWindow(std::move(second)));
+        QVERIFY(!rejected && guard && guard->isActive());
+        QCOMPARE(initialized.count(), 0);
     }
+
+    void releaseBreaksWindowServiceCycle() {
+        std::weak_ptr<WindowManager> service;
+        QPointer<WindowProbe> root;
+        {
+            auto manager = std::make_shared<WindowManager>();
+            WindowCleanup cleanup{*manager};
+            service = manager;
+            auto model = std::make_unique<WindowProbe>();
+            root = model.get();
+            // 模拟业务模型持有注入的共享窗口服务。
+            model->activationAction = [manager] { QVERIFY(!manager->busy()); };
+            QVERIFY(manager->showWindow(std::move(model)));
+            QVERIFY(root && manager->windowFor(root));
+        }
+        QVERIFY(!root && service.expired());
+    }
+
     void auxiliaryCloseKeepsPrimaryAndOtherWindows() {
-        WindowProbe primary, first, second;
+        auto primaryOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> primary = primaryOwner.get();
+        auto firstOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> first = firstOwner.get();
+        auto secondOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> second = secondOwner.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        QVERIFY(manager.showWindow(QVariant::fromValue(&primary)));
+        QVERIFY(manager.showWindow(std::move(primaryOwner)));
         WindowOptions options; options.role = WindowRole::Auxiliary;
         options.geometry = QRect(70, 80, 360, 240);
         options.flags = Qt::Window | Qt::FramelessWindowHint;
-        first.activationAction = [&] {
-            auto *window = manager.windowFor(&first);
+        first->activationAction = [&] {
+            auto *window = manager.windowFor(first.data());
             QVERIFY(window && window->handle());
             QVERIFY(!window->isVisible());
             QCOMPARE(window->geometry(), *options.geometry);
@@ -344,74 +366,83 @@ private slots:
             QVERIFY(!window->parent() && !window->transientParent());
             QCOMPARE(window->modality(), Qt::NonModal);
         };
-        QVERIFY(manager.showWindow(QVariant::fromValue(&first), options));
-        QVERIFY(manager.showWindow(QVariant::fromValue(&second), options));
-        QVERIFY(!manager.showWindow(QVariant::fromValue(&first), options));
+        QVERIFY(manager.showWindow(std::move(firstOwner), options));
+        QVERIFY(manager.showWindow(std::move(secondOwner), options));
+        QSignalSpy primaryClosed(&manager, &IWindowManager::primaryWindowClosed);
         QSignalSpy closed(&manager, &IWindowManager::windowClosed);
-        QSignalSpy stopped(&first, &ScreenViewModel::deactivated);
-        QPointer<QQuickWindow> firstWindow = manager.windowFor(&first);
-        first.tryClose();
+        QSignalSpy stopped(first.data(), &ScreenViewModel::deactivated);
+        QPointer<QQuickWindow> firstWindow = manager.windowFor(first.data());
+        first->tryClose();
         QTRY_VERIFY(!firstWindow);
         QCOMPARE(closed.count(), 1);
-        QCOMPARE(closed.first().first().value<QObject *>(), static_cast<QObject *>(&first));
+        QCOMPARE(primaryClosed.count(), 0);
         QCOMPARE(stopped.count(), 1);
-        QVERIFY(primary.isActive() && second.isActive());
-        QVERIFY(manager.windowFor(&primary)->isVisible());
-        QVERIFY(manager.windowFor(&second)->isVisible());
-        QCOMPARE(manager.windowFor(&first), nullptr);
+        QVERIFY(primary->isActive() && second->isActive());
+        QVERIFY(manager.windowFor(primary.data())->isVisible());
+        QVERIFY(manager.windowFor(second.data())->isVisible());
+        QVERIFY(!first);
     }
     void primaryGuardAndCleanup() {
-        WindowProbe primary, auxiliary;
+        auto primaryOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> primary = primaryOwner.get();
+        auto auxiliaryOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> auxiliary = auxiliaryOwner.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        primary.allowed = false;
-        auxiliary.allowed = false; // 主窗获准退出后的强制收尾不再询问辅助窗。
-        QVERIFY(manager.showWindow(QVariant::fromValue(&primary)));
+        int guardChecks = 0;
+        auxiliary->checkCounter = &guardChecks;
+        QSignalSpy primaryClosed(&manager, &IWindowManager::primaryWindowClosed);
+        primary->allowed = false;
+        auxiliary->allowed = false; // 主窗获准退出后的强制收尾不再询问辅助窗。
+        QVERIFY(manager.showWindow(std::move(primaryOwner)));
         WindowOptions options; options.role = WindowRole::Auxiliary;
-        QVERIFY(manager.showWindow(QVariant::fromValue(&auxiliary), options));
-        QPointer<QQuickWindow> auxiliaryWindow = manager.windowFor(&auxiliary);
-        QSignalSpy stopped(&auxiliary, &ScreenViewModel::deactivated);
+        QVERIFY(manager.showWindow(std::move(auxiliaryOwner), options));
+        QPointer<QQuickWindow> auxiliaryWindow = manager.windowFor(auxiliary.data());
+        QSignalSpy stopped(auxiliary.data(), &ScreenViewModel::deactivated);
         QSignalSpy closed(&manager, &IWindowManager::windowClosed);
-        primary.tryClose();
-        QTRY_COMPARE(primary.checks, 1);
-        QVERIFY(primary.isActive() && auxiliary.isActive());
+        primary->tryClose();
+        QTRY_COMPARE(primary->checks, 1);
+        QVERIFY(primary->isActive() && auxiliary->isActive());
         QCOMPARE(closed.count(), 0);
-        primary.allowed = true;
-        primary.tryClose();
+        primary->allowed = true;
+        primary->tryClose();
         QTRY_COMPARE(closed.count(), 1);
-        QVERIFY(auxiliaryWindow && auxiliary.isActive());
-        QCOMPARE(manager.windowFor(&auxiliary), auxiliaryWindow.data());
-        QCOMPARE(auxiliary.checks, 0);
+        QVERIFY(auxiliaryWindow && auxiliary->isActive());
+        QCOMPARE(manager.windowFor(auxiliary.data()), auxiliaryWindow.data());
+        QCOMPARE(auxiliary->checks, 0);
         QCOMPARE(stopped.count(), 0);
-        QVERIFY(manager.windowFor(&primary)); // 根 View 保留到 onExit。
-        WindowProbe late;
-        QVERIFY(!manager.showWindow(QVariant::fromValue(&late), options));
+        QVERIFY(manager.windowFor(primary.data())); // 根 View 保留到 onExit。
+        QVERIFY(!manager.showWindow(std::make_unique<WindowProbe>(), options));
         manager.prepareForShutdown();
-        QVERIFY(auxiliaryWindow && auxiliary.isActive());
+        QVERIFY(auxiliaryWindow && auxiliary->isActive());
         manager.releaseWindows();
-        QVERIFY(!auxiliaryWindow && !auxiliary.isActive());
-        QCOMPARE(auxiliary.checks, 0);
+        QVERIFY(!auxiliaryWindow && !auxiliary);
+        QCOMPARE(guardChecks, 0);
+        QCOMPARE(primaryClosed.count(), 1);
         QCOMPARE(closed.count(), 1);
         manager.releaseWindows();
         QCOMPARE(stopped.count(), 1);
     }
     void auxiliaryDoesNotChangeDialogOwner() {
-        WindowProbe primary, auxiliary;
+        auto primaryOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> primary = primaryOwner.get();
+        auto auxiliaryOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> auxiliary = auxiliaryOwner.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        QVERIFY(manager.showWindow(QVariant::fromValue(&primary)));
+        QVERIFY(manager.showWindow(std::move(primaryOwner)));
         WindowOptions options; options.role = WindowRole::Auxiliary;
-        QVERIFY(manager.showWindow(QVariant::fromValue(&auxiliary), options));
-        QQuickWindow *owner = manager.windowFor(&primary);
+        QVERIFY(manager.showWindow(std::move(auxiliaryOwner), options));
+        QQuickWindow *owner = manager.windowFor(primary.data());
         QObject requester;
         auto future = manager.showDialogAsync(std::make_unique<DialogProbe>(), &requester);
         QPointer<QQuickWindow> dialog = dialogWindow(owner);
         QVERIFY(dialog);
         QCOMPARE(dialog->transientParent(), owner);
-        auxiliary.tryClose();
-        QTRY_VERIFY(!manager.windowFor(&auxiliary));
+        auxiliary->tryClose();
+        QTRY_VERIFY(!auxiliary);
         QVERIFY(dialog && !future.isFinished());
-        primary.tryClose();
+        primary->tryClose();
         QTRY_VERIFY(future.isFinished());
         QCOMPARE(future.result(), DialogResult{});
         QVERIFY(!dialog);
@@ -421,44 +452,41 @@ private slots:
     }
 
     void auxiliaryFailureIsIsolated() {
-        WindowProbe primary, healthy, throwing;
-        NonWindowProbe invalid;
+        auto primaryOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> primary = primaryOwner.get();
+        auto healthyOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> healthy = healthyOwner.get();
+        auto throwingOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> throwing = throwingOwner.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
         WindowOptions options; options.role = WindowRole::Auxiliary;
-        QVERIFY(!manager.showWindow(QVariant::fromValue(&healthy), options));
-        QVERIFY(manager.showWindow(QVariant::fromValue(&primary)));
-        QVERIFY(manager.showWindow(QVariant::fromValue(&healthy), options));
-        QVERIFY(!manager.showWindow(QVariant::fromValue(&invalid), options));
-        throwing.failActivate = true;
+        QVERIFY(!manager.showWindow(std::make_unique<WindowProbe>(), options));
+        QVERIFY(manager.showWindow(std::move(primaryOwner)));
+        QVERIFY(manager.showWindow(std::move(healthyOwner), options));
+        QVERIFY(!manager.showWindow(std::make_unique<NonWindowProbe>(), options));
+        throwing->failActivate = true;
         QVERIFY_THROWS_EXCEPTION(std::runtime_error,
-            (void)manager.showWindow(QVariant::fromValue(&throwing), options));
-        QVERIFY(primary.isActive() && healthy.isActive());
-        QVERIFY(manager.windowFor(&primary)->isVisible());
-        QVERIFY(manager.windowFor(&healthy)->isVisible());
-        QCOMPARE(manager.windowFor(&throwing), nullptr);
-    }
-    void auxiliaryUnexpectedDestruction_data() {
-        QTest::addColumn<bool>("destroyModel");
-        QTest::newRow("model") << true;
-        QTest::newRow("window") << false;
+            (void)manager.showWindow(std::move(throwingOwner), options));
+        QVERIFY(primary->isActive() && healthy->isActive());
+        QVERIFY(manager.windowFor(primary.data())->isVisible());
+        QVERIFY(manager.windowFor(healthy.data())->isVisible());
+        QVERIFY(!throwing);
     }
     void auxiliaryUnexpectedDestruction() {
-        QFETCH(bool, destroyModel);
-        WindowProbe primary;
-        auto auxiliary = std::make_unique<WindowProbe>();
+        auto primaryOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> primary = primaryOwner.get();
+        auto auxiliaryOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> auxiliary = auxiliaryOwner.get();
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        QVERIFY(manager.showWindow(QVariant::fromValue(&primary)));
+        QVERIFY(manager.showWindow(std::move(primaryOwner)));
         WindowOptions options; options.role = WindowRole::Auxiliary;
-        QVERIFY(manager.showWindow(QVariant::fromValue(auxiliary.get()), options));
-        QPointer<QQuickWindow> window = manager.windowFor(auxiliary.get());
-        if (destroyModel) auxiliary.reset();
-        else delete window.data();
-        QTRY_VERIFY(!window);
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        if (auxiliary) QVERIFY(!auxiliary->isActive());
-        QVERIFY(primary.isActive() && manager.windowFor(&primary)->isVisible());
+        QVERIFY(manager.showWindow(std::move(auxiliaryOwner), options));
+        QPointer<QQuickWindow> window = manager.windowFor(auxiliary.data());
+        delete window.data();
+        QTRY_VERIFY(!auxiliary);
+        QVERIFY(primary->isActive() && manager.windowFor(primary.data())->isVisible());
     }
 
     void normalWindowLoadFailure_data() {
@@ -475,66 +503,67 @@ private slots:
         else if (kind == "remote") candidate = std::make_unique<RemoteWindowProbe>();
         else if (kind == "unmapped") candidate = std::make_unique<UnmappedWindowProbe>();
         else candidate = std::make_unique<WindowProbe>();
+        QPointer<DialogProbe> observer = candidate.get();
+        QSignalSpy initialized(candidate.get(), &ScreenViewModel::isInitializedChanged);
         QSignalSpy closed(candidate.get(), &ScreenViewModel::deactivated);
         if (kind == "activate") {
             candidate->failActivate = true;
             QVERIFY_THROWS_EXCEPTION(std::runtime_error,
-                    (void)manager.showWindow(QVariant::fromValue(candidate.get())));
+                    (void)manager.showWindow(std::move(candidate)));
         } else {
-            QVERIFY(!manager.showWindow(QVariant::fromValue(candidate.get())));
+            QVERIFY(!manager.showWindow(std::move(candidate)));
         }
         QCOMPARE(closed.count(), int(kind == "activate"));
-        QCOMPARE(candidate->isInitialized(), kind == "activate");
-        QVERIFY(!candidate->isActive());
+        QCOMPARE(initialized.count(), int(kind == "activate"));
+        QVERIFY(!observer);
         QVERIFY(QGuiApplication::allWindows().isEmpty());
-        WindowProbe next;
-        QVERIFY(manager.showWindow(QVariant::fromValue(&next))); // 失败释放资源后可重试。
+        QVERIFY(manager.showWindow(std::make_unique<WindowProbe>())); // 失败释放资源后可重试。
         manager.releaseWindows();
     }
     void normalWindowForcedCleanup_data() {
         QTest::addColumn<QString>("target");
-        for (const auto *target : {"release", "manager", "window", "vm"})
+        for (const auto *target : {"release", "manager", "window"})
             QTest::newRow(target) << QString::fromLatin1(target);
     }
     void normalWindowForcedCleanup() {
         QFETCH(QString, target);
-        auto vm = std::make_unique<WindowProbe>();
+        auto vmOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> vm = vmOwner.get();
         auto manager = std::make_unique<WindowManager>();
-        QVERIFY(manager->showWindow(QVariant::fromValue(vm.get())));
-        QPointer<QQuickWindow> window = ordinaryWindow(vm.get());
+        QVERIFY(manager->showWindow(std::move(vmOwner)));
+        QPointer<QQuickWindow> window = ordinaryWindow(vm.data());
         QVERIFY(window);
-        QSignalSpy attempted(vm.get(), &ScreenViewModel::attemptingDeactivation);
-        connect(vm.get(), &ScreenViewModel::attemptingDeactivation, this, [window](bool close) {
-            if (close) QVERIFY(!window);
-        });
+        QSignalSpy attempted(vm.data(), &ScreenViewModel::attemptingDeactivation);
+        connect(vm.data(), &QObject::destroyed, this, [window] { QVERIFY(!window); });
         if (target == "release") manager->releaseWindows();
         if (target == "manager") manager.reset();
         if (target == "window") delete window.data();
-        if (target == "vm") vm.reset();
-        QTRY_VERIFY(!window);
-        if (vm) QTRY_VERIFY(!vm->isActive());
-        QCOMPARE(attempted.count(), int(target != "vm"));
+        QTRY_VERIFY(!vm && !window);
+        QCOMPARE(attempted.count(), 1);
     }
     void normalWindowOldCleanupCannotReleaseNewWindow() {
         WindowManager manager;
-        auto previous = std::make_unique<WindowProbe>();
-        QVERIFY(manager.showWindow(QVariant::fromValue(previous.get())));
-        previous.reset(); // 旧清理排队到旧桥接，不能影响后续窗口。
+        auto previousOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> previous = previousOwner.get();
+        QVERIFY(manager.showWindow(std::move(previousOwner)));
+        delete manager.windowFor(previous.data()); // 旧清理排队到旧窗口，不能影响后续窗口。
         manager.releaseWindows();
-        WindowProbe next;
-        QVERIFY(manager.showWindow(QVariant::fromValue(&next)));
-        QPointer<QQuickWindow> window = ordinaryWindow(&next);
+        auto nextOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> next = nextOwner.get();
+        QVERIFY(manager.showWindow(std::move(nextOwner)));
+        QPointer<QQuickWindow> window = ordinaryWindow(next.data());
         QCoreApplication::processEvents();
-        QVERIFY(window && window->isVisible() && next.isActive());
+        QVERIFY(window && window->isVisible() && next->isActive());
         manager.releaseWindows();
     }
     void normalWindowCloseExceptionIsReportedOnce() {
         WindowManager manager;
-        WindowProbe vm; vm.failClose = true;
-        QVERIFY(manager.showWindow(QVariant::fromValue(&vm)));
-        QSignalSpy attempted(&vm, &ScreenViewModel::attemptingDeactivation);
+        auto vmOwner = std::make_unique<WindowProbe>();
+        QPointer<WindowProbe> vm = vmOwner.get(); vm->failClose = true;
+        QVERIFY(manager.showWindow(std::move(vmOwner)));
+        QSignalSpy attempted(vm.data(), &ScreenViewModel::attemptingDeactivation);
         QSignalSpy failed(&manager, &WindowManager::windowCleanupFailed);
-        ordinaryWindow(&vm)->close();
+        ordinaryWindow(vm.data())->close();
         QTRY_COMPARE(failed.count(), 1);
         QCOMPARE(attempted.count(), 1);
         manager.releaseWindows();
@@ -549,9 +578,8 @@ private slots:
     }
     void results() {
         QFETCH(int, decision);
-        WindowProbe ownerModel;
         WindowManager manager;
-        auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         QObject requester;
         QStringList events;
         auto vm = std::make_unique<DialogProbe>(); vm->events = &events;
@@ -595,11 +623,10 @@ private slots:
     void closeDuringActivationIsIgnored() {
         QFETCH(int, decision);
         QFETCH(bool, nativeClose);
-        WindowProbe ownerModel;
         QObject requester;
         int checks = 0;
         WindowManager manager;
-        auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         auto vm = std::make_unique<DialogProbe>();
         QPointer<DialogProbe> probe = vm.get();
         vm->checkCounter = &checks;
@@ -629,9 +656,8 @@ private slots:
         QTest::newRow("立即") << false; QTest::newRow("延后") << true;
     }
     void resultDuringNativeCloseIsIgnored() {
-        WindowProbe ownerModel;
         WindowManager manager;
-        auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         QObject requester;
         auto vm = std::make_unique<DialogProbe>();
         auto *probe = vm.get();
@@ -646,9 +672,8 @@ private slots:
     }
     void guard() {
         QFETCH(bool, deferred);
-        WindowProbe ownerModel;
         WindowManager manager;
-        auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         QObject requester;
         auto vm = std::make_unique<DialogProbe>(); auto *probe = vm.get();
         probe->deferred = deferred; probe->allowed = false;
@@ -669,10 +694,9 @@ private slots:
         QCOMPARE(closed.count(), 1);
     }
     void escapeRespectsCloseGuard() {
-        WindowProbe ownerModel;
         WindowManager manager;
         WindowCleanup cleanup{manager};
-        auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         QObject requester;
         auto vm = std::make_unique<DialogProbe>();
         auto *probe = vm.get();
@@ -691,9 +715,8 @@ private slots:
         QCOMPARE(future.result(), DialogResult{});
     }
     void qmlVetoAndGuardException() {
-        WindowProbe ownerModel;
         WindowManager manager;
-        auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         QObject requester;
         auto vm = std::make_unique<DialogProbe>(); auto *probe = vm.get(); probe->failGuard = true;
         int checks = 0; probe->checkCounter = &checks;
@@ -722,9 +745,8 @@ private slots:
         QCOMPARE(checks, 3);
     }
     void directLifecycle() {
-        WindowProbe ownerModel;
         WindowManager manager;
-        auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         QObject requester;
         auto vm = std::make_unique<DialogProbe>(); auto *probe = vm.get();
         QSignalSpy closed(probe, &ScreenViewModel::deactivated);
@@ -735,11 +757,10 @@ private slots:
         QCOMPARE(probe->checks, 0); QCOMPARE(closed.count(), 2);
     }
     void rejectsAndConsumesCandidates() {
-        WindowProbe ownerModel;
         WindowManager manager; QObject requester, parent;
         auto absent = manager.showDialogAsync(std::make_unique<DialogProbe>(), &requester);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, absent.result());
-        auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         auto invalid = manager.showDialogAsync(nullptr, &requester);
         QVERIFY_THROWS_EXCEPTION(std::invalid_argument, invalid.result());
         auto unmapped = manager.showDialogAsync(std::make_unique<UnmappedDialog>(), &requester);
@@ -772,9 +793,8 @@ private slots:
     }
     void forcedCleanupDuringGuard() {
         QFETCH(QString, target);
-        WindowProbe ownerModel;
         auto manager = std::make_unique<WindowManager>();
-        QPointer<QQuickWindow> owner = showManagedWindow(*manager, &ownerModel); QVERIFY(owner);
+        QPointer<QQuickWindow> owner = showManagedWindow(*manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         auto requester = std::make_unique<QObject>();
         auto vm = std::make_unique<DialogProbe>(); vm->deferred = true;
         QPointer<DialogProbe> probe = vm.get();
@@ -804,9 +824,8 @@ private slots:
     }
     void lifecycleExceptions() {
         QFETCH(bool, activation);
-        WindowProbe ownerModel;
         WindowManager manager;
-        auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         QObject requester;
         QStringList events;
         auto vm = std::make_unique<DialogProbe>(); QPointer<DialogProbe> probe = vm.get();
@@ -820,9 +839,8 @@ private slots:
         QVERIFY(!manager.busy() && !dialogWindow(owner));
     }
     void requesterDestroyedDuringDialogActivation() {
-        WindowProbe root;
         WindowManager manager;
-        auto *owner = showManagedWindow(manager, &root); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         auto requester = std::make_unique<QObject>();
         auto vm = std::make_unique<DialogProbe>();
         QPointer<DialogProbe> probe = vm.get();
@@ -847,11 +865,10 @@ private slots:
     }
 
     void futureContinuationCanOpenNextDialog() {
-        WindowProbe root;
         QObject requester;
         QFuture<DialogResult> second;
         WindowManager manager;
-        auto *owner = showManagedWindow(manager, &root); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         auto vm = std::make_unique<DialogProbe>();
         auto *firstModel = vm.get();
         auto first = manager.showDialogAsync(std::move(vm), &requester);
@@ -878,9 +895,8 @@ private slots:
     }
 
     void nestedDialogIsBusy() {
-        WindowProbe ownerModel;
         WindowManager manager;
-        auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         QObject requester;
         auto vm = std::make_unique<DialogProbe>(); auto *probe = vm.get();
         QFuture<DialogResult> nested;
@@ -894,9 +910,8 @@ private slots:
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, nested.result());
     }
     void destroyedVmCleanupCannotCloseNextDialog() {
-        WindowProbe ownerModel;
         WindowManager manager;
-        auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         auto requester = std::make_unique<QObject>();
         auto first = manager.showDialogAsync(std::make_unique<DialogProbe>(), requester.get());
         delete manager.currentDialog(); // 清理在旧窗口上下文中排队。
@@ -910,9 +925,8 @@ private slots:
         QTRY_VERIFY(second.isFinished()); QCOMPARE(second.result(), DialogResult{});
     }
     void failedExternalCloseIsNotRetried() {
-        WindowProbe ownerModel;
         WindowManager manager;
-        auto *owner = showManagedWindow(manager, &ownerModel); QVERIFY(owner);
+        auto *owner = showManagedWindow(manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         auto requester = std::make_unique<QObject>();
         auto vm = std::make_unique<DialogProbe>(); auto *probe = vm.get(); vm->failClose = true;
         QSignalSpy attempted(probe, &ScreenViewModel::attemptingDeactivation);
@@ -933,9 +947,9 @@ private slots:
     void pageDeactivationRequestsConfirmationClose() {
         QFETCH(bool, detailPage);
         QFETCH(bool, veto);
-        WindowProbe ownerModel;
         auto manager = std::make_shared<WindowManager>();
-        auto *owner = showManagedWindow(*manager, &ownerModel); QVERIFY(owner);
+        WindowCleanup cleanup{*manager};
+        auto *owner = showManagedWindow(*manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         auto service = std::make_shared<CounterService>();
         QStringList events;
         int decisions = 0;
@@ -1010,9 +1024,9 @@ private slots:
         QCoreApplication::processEvents();
         QCOMPARE(home.count(), 2); QVERIFY(home.resetPending());
         windows->complete(false); QTRY_VERIFY(!home.resetPending());
-        WindowProbe ownerModel;
         auto manager = std::make_shared<WindowManager>();
-        auto *owner = showManagedWindow(*manager, &ownerModel); QVERIFY(owner);
+        WindowCleanup cleanup{*manager};
+        auto *owner = showManagedWindow(*manager, std::make_unique<WindowProbe>()); QVERIFY(owner);
         auto requester = std::make_unique<HomeViewModel>(service, manager);
         requester->activate(); requester->reset(); QVERIFY(manager->busy());
         requester.reset(); QVERIFY(!manager->busy()); QCOMPARE(service->count(), 2);

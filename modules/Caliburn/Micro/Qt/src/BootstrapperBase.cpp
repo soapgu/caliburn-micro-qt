@@ -1,6 +1,5 @@
 #include "FrameworkLog.h"
 #include "IoCBinding.h"
-#include "RootLifetime.h"
 #include <CaliburnMicroQt/BootstrapperBase.h>
 #include <CaliburnMicroQt/ViewLocator.h>
 #include <QQmlEngine>
@@ -30,18 +29,18 @@ bool tryCleanup(const char *stage, Action action) noexcept
 }
 
 BootstrapperBase::BootstrapperBase(QGuiApplication &app)
-    : m_app(app), m_root(std::make_unique<BootstrapDetail::RootLifetime>())
+    : m_app(app)
 {
     connect(&m_app, &QCoreApplication::aboutToQuit, this, [this] {
         if (m_state != State::Running) return;
-        prepareExit(ExitMode::NotifyApplication);
+        prepareExit();
     });
 }
 
 BootstrapperBase::~BootstrapperBase()
 {
     // 正常清理由 run 完成；基类析构不调用派生类退出钩子。
-    shutdown(ExitMode::CleanupOnly);
+    if (m_windowManager) releaseResources();
 }
 
 int BootstrapperBase::run()
@@ -74,7 +73,8 @@ int BootstrapperBase::run()
         fail(QStringLiteral("Startup or execution failed with an unknown exception"));
     }
     // 此时派生类仍然完整；在事件循环返回后释放 QML 对象。
-    shutdown(ExitMode::NotifyApplication);
+    prepareExit();
+    releaseResources();
     const int result = exitCode == 0 && m_cleanupFailed ? 1 : exitCode;
     qCInfo(FrameworkLog::bootstrapper) << "Bootstrapper exited; exit code:" << result;
     return result;
@@ -100,7 +100,7 @@ bool BootstrapperBase::initialize()
         return fail(QStringLiteral("ViewLocator freeze failed"));
     m_state = State::Starting;
     onStartup();
-    if (!m_root->displaySucceeded())
+    if (m_display != DisplayState::Shown)
         return fail(QStringLiteral("onStartup did not display the root window successfully"));
     return true;
 }
@@ -115,14 +115,6 @@ bool BootstrapperBase::setInstanceProvider(std::shared_ptr<IInstanceProvider> pr
         return fail(QStringLiteral("Instance provider can only be set once"));
     m_instanceProvider = std::move(provider);
     return true;
-}
-
-void BootstrapperBase::disconnectWindowService() noexcept
-{
-    disconnect(m_windowClosedConnection);
-    disconnect(m_windowCleanupConnection);
-    m_windowClosedConnection = {};
-    m_windowCleanupConnection = {};
 }
 
 bool BootstrapperBase::selectWindowService(std::shared_ptr<IWindowManager> service)
@@ -141,45 +133,41 @@ bool BootstrapperBase::selectWindowService(std::shared_ptr<IWindowManager> servi
             this, [this] { m_cleanupFailed = true; });
     if (!m_windowCleanupConnection)
         return fail(QStringLiteral("Window service cleanup subscription failed"));
-    m_windowClosedConnection = connect(m_windowManager.get(), &IWindowManager::windowClosed,
-            this, [this](QObject *model) {
-        if (model && model == m_root->model()) {
-            QMetaObject::invokeMethod(this, [this] {
-                // 主窗已获准关闭，避免 quit() 再向辅助窗发送可被拦截的关闭事件。
-                if (m_state == State::Running) m_app.exit(0);
-            }, Qt::QueuedConnection);
-        }
-    });
+    m_windowClosedConnection = connect(m_windowManager.get(), &IWindowManager::primaryWindowClosed,
+            this, [this] {
+        // 排队处理启动期间的关闭，避免 quit() 再向辅助窗发送可被拦截的关闭事件。
+        if (m_state == State::Running) m_app.exit(0);
+    }, Qt::QueuedConnection);
     QQmlEngine::setObjectOwnership(m_windowManager.get(), QQmlEngine::CppOwnership);
     return true;
 }
 
-bool BootstrapperBase::displayRootView(const QMetaObject *type, QVariant (*typedModel)(QObject *),
-                                       RootViewOptions options, const std::optional<QString> &context)
+bool BootstrapperBase::displayRootView(const QMetaObject *type, RootViewOptions options,
+                                       const std::optional<QString> &context)
 {
-    if (m_state != State::Starting) {
-        m_root->failDisplay();
-        return fail(QStringLiteral("The root window can only be displayed during onStartup"));
+    if (m_state != State::Starting || m_display != DisplayState::NotRequested) {
+        m_display = DisplayState::Failed;
+        return fail(QStringLiteral("Display a single root window during onStartup only"));
     }
-    if (!m_root->beginDisplay())
-        return fail(QStringLiteral("Only one root window can be displayed"));
-    auto markFailed = qScopeGuard([this] { m_root->failDisplay(); });
-
+    m_display = DisplayState::Showing;
     const auto found = m_factories.constFind(type);
-    if (found == m_factories.cend())
+    if (found == m_factories.cend()) {
+        m_display = DisplayState::Failed;
         return fail(QStringLiteral("No factory registered for the root type"));
-    auto model = (*found)(m_windowManager);
-    if (!model)
-        return fail(QStringLiteral("Root factory returned a null model"));
-    if (model->parent() || model->thread() != m_app.thread())
-        return fail(QStringLiteral("Root model must have no QObject parent and belong to the application thread"));
-
-    m_root->adopt(std::move(model), this);
-    if (!m_root->isShowing()) return false; // 工厂重入时保留根对象，跳过窗口创建。
+    }
     options.window.role = WindowRole::Primary;
-    if (!m_windowManager->showWindow(typedModel(m_root->model()), options.window, context))
+    // 工厂或激活钩子重入时，外层成功不能覆盖内层失败。
+    if (!(*found)(options.window, context) || m_display != DisplayState::Showing) {
+        m_display = DisplayState::Failed;
         return false;
-    if (auto *window = m_windowManager->windowFor(m_root->model())) {
+    }
+    m_display = DisplayState::Shown;
+    return true;
+}
+
+void BootstrapperBase::observeRootWindow(QObject *model)
+{
+    if (auto *window = m_windowManager->windowFor(model)) {
         connect(window, &QObject::destroyed, this, [this] {
             if (m_state != State::Starting && m_state != State::Running) return;
             m_cleanupFailed = true;
@@ -188,57 +176,33 @@ bool BootstrapperBase::displayRootView(const QMetaObject *type, QVariant (*typed
             }, Qt::QueuedConnection);
         });
     }
-    markFailed.dismiss();
-    return m_root->finishDisplay();
 }
 
-void BootstrapperBase::notifyExit() noexcept
+void BootstrapperBase::prepareExit() noexcept
 {
-    if (m_exitNotified) return;
-    m_exitNotified = true;
+    if (m_state == State::Stopping || m_state == State::Stopped) return;
+    m_state = State::Stopping;
+    if (m_windowLifecycle && !tryCleanup("Prepare window shutdown", [this] {
+            m_windowLifecycle->prepareForShutdown();
+        })) m_cleanupFailed = true;
     if (!tryCleanup("Execute onExit", [this] { onExit(); }))
         m_cleanupFailed = true;
 }
 
-void BootstrapperBase::prepareWindows() noexcept
-{
-    if (m_windowLifecycle && !tryCleanup("Prepare window shutdown", [this] {
-            m_windowLifecycle->prepareForShutdown();
-        })) m_cleanupFailed = true;
-}
-
-void BootstrapperBase::prepareExit(ExitMode mode) noexcept
-{
-    // aboutToQuit 和最终清理均可准备窗口，根关闭和退出通知各自防重。
-    prepareWindows();
-    if (!tryCleanup("Close root model", [this] { m_root->closeOnce(); }))
-        m_cleanupFailed = true;
-    if (mode == ExitMode::NotifyApplication) notifyExit();
-}
-
 void BootstrapperBase::releaseResources() noexcept
 {
-    // View 先于其借用的 VM 销毁。即使业务仍持有窗口服务，也显式释放窗口资源。
+    qCDebug(FrameworkLog::bootstrapper).noquote() << "Releasing application resources:" << FrameworkLog::identity(this);
+    // 显式打破窗口服务与模型的持有环。模型及工厂析构期间仍可访问 IoC。
     if (m_windowLifecycle && !tryCleanup("Release windows", [this] {
             m_windowLifecycle->releaseWindows();
         })) m_cleanupFailed = true;
-    m_root->releaseModel();
     m_factories.clear();
-    disconnectWindowService();
+    disconnect(m_windowClosedConnection);
+    disconnect(m_windowCleanupConnection);
     m_windowLifecycle = nullptr;
     m_iocBinding.reset();
     m_windowManager.reset();
     m_instanceProvider.reset();
-}
-
-void BootstrapperBase::shutdown(ExitMode mode) noexcept
-{
-    if (m_state == State::Stopping || m_state == State::Stopped)
-        return;
-    qCDebug(FrameworkLog::bootstrapper).noquote() << "Releasing application resources:" << FrameworkLog::identity(this);
-    m_state = State::Stopping;
-    prepareExit(mode);
-    releaseResources();
     m_state = State::Stopped;
 }
 

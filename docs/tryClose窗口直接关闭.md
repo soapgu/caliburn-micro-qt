@@ -30,7 +30,7 @@ CM 3.2.0 的 Screen.TryClose 通过 PlatformProvider 查找 Parent Conductor 或
 
 根激活前已建立所属窗口和引擎，允许在激活钩子中使用 IWindowManager 打开确认弹窗。构造或 QML 初始装配阶段尚未保证窗口关联，这些阶段的 tryClose 不排队保存。加载、根类型或注入失败不激活模型；激活异常先解除关联并销毁 View，再对已进入展示生命周期的对象执行一次关闭收尾。
 
-普通窗口继续借用模型，弹窗继续消费 unique_ptr；QPointer 不延长对象寿命。保留 IDeactivate 通知、防循环和异常后不重试。根退出仍先关闭模型再 onExit，之后销毁普通 View/引擎，最后删除根模型；弹窗仍先销毁 View，再执行关闭并安排模型回收。
+普通窗口和弹窗均消费 unique_ptr；QPointer 不延长对象寿命。保留 IDeactivate 通知、防循环和异常后不重试。根退出仍先关闭模型再 onExit，之后销毁普通 View/引擎，最后删除根模型；弹窗仍先销毁 View，再执行关闭并安排模型回收。
 
 ## 验证与迁移
 

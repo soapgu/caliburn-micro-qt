@@ -129,8 +129,8 @@ protected:
                 if (m_scenario == "retainedService") m_observation.retainedWindows = windows;
                 m_windows = qobject_cast<WindowManager *>(windows.get());
                 if (m_scenario == "hostFailure") {
-                    m_conflictingRoot = std::make_unique<ShellViewModel>(makeHomeFactory(), makeDetailFactory());
-                    if (!m_windows->showWindow(QVariant::fromValue(m_conflictingRoot.get())))
+                    auto conflictingRoot = std::make_unique<ShellViewModel>(makeHomeFactory(), makeDetailFactory());
+                    if (!m_windows->showWindow(std::move(conflictingRoot)))
                         return std::unique_ptr<ShellViewModel>{};
                 }
                 return CreateShell(std::move(windows));
@@ -215,7 +215,7 @@ protected:
         ++m_observation.exitCalls;
         m_observation.exitBeforeReturn = !m_observation.exitReturned;
         m_observation.order << "exit";
-        m_observation.aliveAtExit = bool(m_observation.shell); // 根对象在 onExit 时仍有效，Home 可已延迟释放。
+        m_observation.aliveAtExit = bool(m_observation.shell); // 成功展示的根对象在 onExit 时仍有效，Home 可已延迟释放。
         if (m_scenario == "duplicateRoot" || m_scenario == "activationReentry")
             QVERIFY(m_windows->windowFor(m_observation.shell));
         if (m_observation.window)
@@ -288,7 +288,6 @@ private:
     }
 
     QPointer<WindowManager> m_windows;
-    std::unique_ptr<ShellViewModel> m_conflictingRoot;
     QString m_scenario;
     Observation &m_observation;
 };
@@ -297,7 +296,8 @@ class GuardedAuxiliary : public ScreenViewModel
 {
     Q_OBJECT
 public:
-    int checks = 0;
+    explicit GuardedAuxiliary(int &checks) : checks(checks) {}
+    int &checks;
     void canClose(CloseCallback callback) override
     {
         ++checks;
@@ -394,7 +394,7 @@ private slots:
         QTest::newRow("duplicateFactory") << QString("duplicateFactory") << 1 << false << 0 << 0 << false;
         QTest::newRow("emptyFactory") << QString("emptyFactory") << 1 << false << 0 << 0 << false;
         // 服务已有自建普通窗口时，在激活根 VM 前拒绝显示。
-        QTest::newRow("hostFailure") << QString("hostFailure") << 1 << false << 1 << 0 << true;
+        QTest::newRow("hostFailure") << QString("hostFailure") << 1 << false << 1 << 0 << false;
         QTest::newRow("hiddenWindow") << QString("hiddenWindow") << 0 << true << 1 << 1 << true;
         QTest::newRow("retainedService") << QString("retainedService") << 0 << true << 1 << 1 << true;
         QTest::newRow("success") << QString("success") << 0 << true << 1 << 1 << true;
@@ -405,14 +405,14 @@ private slots:
         QTest::newRow("missingFactory") << QString("missingFactory") << 1 << false << 0 << 0 << false;
         QTest::newRow("factoryException") << QString("factoryException") << 1 << false << 1 << 0 << false;
         QTest::newRow("nullRoot") << QString("nullRoot") << 1 << false << 1 << 0 << false;
-        QTest::newRow("missingMapping") << QString("missingMapping") << 1 << false << 1 << 0 << true;
-        QTest::newRow("remoteView") << QString("remoteView") << 1 << false << 1 << 0 << true;
-        QTest::newRow("missingResource") << QString("missingResource") << 1 << false << 1 << 0 << true;
-        QTest::newRow("nonWindow") << QString("nonWindow") << 1 << false << 1 << 0 << true;
+        QTest::newRow("missingMapping") << QString("missingMapping") << 1 << false << 1 << 0 << false;
+        QTest::newRow("remoteView") << QString("remoteView") << 1 << false << 1 << 0 << false;
+        QTest::newRow("missingResource") << QString("missingResource") << 1 << false << 1 << 0 << false;
+        QTest::newRow("nonWindow") << QString("nonWindow") << 1 << false << 1 << 0 << false;
         QTest::newRow("noRoot") << QString("noRoot") << 1 << false << 0 << 0 << false;
-        QTest::newRow("ignoredLoadFailure") << QString("ignoredLoadFailure") << 1 << false << 1 << 0 << true;
+        QTest::newRow("ignoredLoadFailure") << QString("ignoredLoadFailure") << 1 << false << 1 << 0 << false;
         QTest::newRow("duplicateRoot") << QString("duplicateRoot") << 1 << false << 1 << 1 << true;
-        QTest::newRow("factoryReentry") << QString("factoryReentry") << 1 << false << 1 << 0 << true;
+        QTest::newRow("factoryReentry") << QString("factoryReentry") << 1 << false << 1 << 0 << false;
         QTest::newRow("activationReentry") << QString("activationReentry") << 1 << false << 1 << 1 << true;
         QTest::newRow("exitException") << QString("exitException") << 1 << true << 1 << 1 << true;
         QTest::newRow("closeException") << QString("closeException") << 1 << true << 1 << 1 << true;
@@ -489,21 +489,23 @@ private slots:
     void auxiliaryExit()
     {
         QVERIFY(ViewLocator::registerView<GuardedAuxiliary>(QUrl("qrc:/tests/fixtures/WindowProbe.qml")));
-        GuardedAuxiliary auxiliary;
+        int checks = 0;
+        auto model = std::make_unique<GuardedAuxiliary>(checks);
+        QPointer<GuardedAuxiliary> auxiliary = model.get();
         QPointer<QQuickWindow> extra;
-        QSignalSpy stopped(&auxiliary, &ScreenViewModel::deactivated);
+        QSignalSpy stopped(auxiliary.data(), &ScreenViewModel::deactivated);
         WindowCloseBootstrapper bootstrapper(*qobject_cast<QGuiApplication *>(qApp));
         bootstrapper.exercise = [&] {
             WindowOptions options;
             options.role = WindowRole::Auxiliary;
-            QVERIFY(bootstrapper.windows->showWindow(QVariant::fromValue(&auxiliary), options));
-            extra = bootstrapper.windows->windowFor(&auxiliary);
+            QVERIFY(bootstrapper.windows->showWindow(std::move(model), options));
+            extra = bootstrapper.windows->windowFor(auxiliary);
             QVERIFY(extra && extra->isVisible());
             QVERIFY(bootstrapper.window);
             bootstrapper.window->close();
         };
         bootstrapper.exitCheck = [&] {
-            QVERIFY(extra && auxiliary.isActive());
+            QVERIFY(extra && auxiliary && auxiliary->isActive());
             QCOMPARE(stopped.count(), 0);
         };
 
@@ -511,7 +513,8 @@ private slots:
         QCOMPARE(bootstrapper.exits, 1);
         QVERIFY(bootstrapper.aliveAtExit);
         QVERIFY(!bootstrapper.window && !extra);
-        QCOMPARE(auxiliary.checks, 0);
+        QVERIFY(!auxiliary);
+        QCOMPARE(checks, 0);
         QCOMPARE(stopped.count(), 1);
         QVERIFY(stopped.first().first().toBool());
     }

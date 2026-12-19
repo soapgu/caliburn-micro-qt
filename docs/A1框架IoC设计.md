@@ -36,7 +36,7 @@ auto model = IoC::Create<MyViewModel>();
 
 继续检查安装阶段、空 Provider、重复安装、应用线程、绑定冲突和绑定有效期。窗口服务须无 QObject parent、位于应用线程且实现同一对象上的 IWindowManagerLifecycle。请求类型和返回值不增加运行时检查。
 
-清理顺序保持：准备退出 → 根关闭及 onExit → 释放窗口／View／借用 → 释放根及工厂 → 断开连接 → 按身份解绑 → 释放窗口服务及 Provider。失败清理也遵循此顺序；失败的第二个 Bootstrapper 不得解除既有绑定。无额外退出钩子，Conductor 和 View 回收协议保持不变。
+清理顺序保持：准备退出 → 根关闭及 onExit → 窗口服务释放各窗口的 View 和模型 → 清空工厂 → 断开连接 → 按身份解绑 → 释放窗口服务及 Provider。失败清理也遵循此顺序；失败的第二个 Bootstrapper 不得解除既有绑定。无额外退出钩子，Conductor 和 View 回收协议保持不变。
 
 ## 兼容与验证
 

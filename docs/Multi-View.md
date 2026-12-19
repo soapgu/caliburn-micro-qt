@@ -69,7 +69,7 @@ displayRootViewFor<ShellViewModel>(rootOptions, QStringLiteral("Desktop"));
 
 WindowOptions windowOptions;
 windowOptions.role = WindowRole::Auxiliary;
-windows->showWindow(QVariant::fromValue(auxiliary), windowOptions, QStringLiteral("Monitor"));
+windows->showWindow(std::move(auxiliary), windowOptions, QStringLiteral("Monitor"));
 
 DialogOptions dialogOptions;
 dialogOptions.title = QStringLiteral("确认");
@@ -77,7 +77,7 @@ auto result = windows->showDialogAsync(std::move(dialogModel), requester,
                                        dialogOptions, QStringLiteral("Compact"));
 ```
 
-context 是独立的可空字符串参数，追加到 options 之后；showDialogAsync 保留 requester 第二位。WindowOptions/ DialogOptions 只保存展示配置。普通窗口与根窗口按 context 定位窗口根；弹窗预检与内部 ViewHost 使用同一 context。省略 context/options 或只传 options 的旧业务调用均保持原用法，不需要插入 std::nullopt，不添加兼容重载。IWindowManager 的虚函数签名和派生覆盖仍须同步迁移并重新编译消费工程。参数顺序以 Qt 项目旧业务调用兼容为优先，不声称与 CM 的 model/context/settings 顺序一致。context 不放宽同 VM 的窗口关联限制，不改变角色、守卫、生命周期、弹窗 Future 和所有权契约；普通窗口根仍要求 Window/ApplicationWindow，Item 自动包装仍为后续待办。
+context 是独立的可空字符串参数，追加到 options 之后；showDialogAsync 保留 requester 第二位。WindowOptions/ DialogOptions 只保存展示配置。普通窗口与根窗口按 context 定位窗口根；弹窗预检与内部 ViewHost 使用同一 context。迁移普通窗口所有权后仍可省略 context/options 或只传 options，不需要插入 std::nullopt，不添加兼容重载。IWindowManager 的虚函数签名和派生覆盖仍须同步迁移并重新编译消费工程。参数顺序以 Qt 项目旧业务调用兼容为优先，不声称与 CM 的 model/context/settings 顺序一致。context 不放宽同 VM 的窗口关联限制，不改变角色、守卫、生命周期、弹窗 Future 和所有权契约；普通窗口根仍要求 Window/ApplicationWindow，Item 自动包装仍为后续待办。
 
 窗口未找到指定 context 返回 false；弹窗以异常完成 Future 并清理资源，不回退默认 View。弹窗加载失败同样结束 busy 状态，后续可以继续请求。
 
@@ -87,20 +87,20 @@ context 是独立的可空字符串参数，追加到 options 之后；showDialo
 
 实际检查结果见 [Multi-View 验收记录](验收/Multi-View验收记录.md)。Page 后缀、自定义转换规则、ViewAware、View 实例保留仍不在本次交付范围。
 
-## 保持旧业务调用兼容
+## 省略可选参数
 
 ```cpp
-windows->showWindow(QVariant::fromValue(model), windowOptions);
+windows->showWindow(std::move(model), windowOptions);
 windows->showDialogAsync(std::move(dialogModel), requester, dialogOptions);
 displayRootViewFor<ShellViewModel>(rootOptions);
 ```
 
-showWindow(vm)、showDialogAsync(vm, requester) 和 displayRootViewFor<T>() 保持有效。C++ context 参数默认 std::nullopt，空字符串仍为独立 context；本次参数迁移不改变 ViewLocator 或 ViewHost 的行为。
+普通窗口和弹窗都接管模型，每次调用均须传入新的独占指针。C++ context 参数默认 std::nullopt，空字符串仍为独立 context；本次参数迁移不改变 ViewLocator 或 ViewHost 的行为。
 
 只指定 context 时，用空 options 占位：
 
 ```cpp
-windows->showWindow(QVariant::fromValue(model), {}, QStringLiteral("Master"));
+windows->showWindow(std::move(model), {}, QStringLiteral("Master"));
 windows->showDialogAsync(std::move(dialogModel), requester, {}, QStringLiteral("Compact"));
 displayRootViewFor<ShellViewModel>({}, QStringLiteral("Desktop"));
 ```

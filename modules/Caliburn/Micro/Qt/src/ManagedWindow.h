@@ -11,21 +11,22 @@ struct WindowOptions;
 
 namespace WindowDetail {
 
-// 普通窗口独占引擎和桥接，模型由调用方持有。销毁本对象即释放窗口资源。
+// 普通窗口独占模型、引擎和桥接，模型最后析构。
 class ManagedWindow final : public QObject
 {
     Q_OBJECT
 public:
-    explicit ManagedWindow(QObject *model);
+    explicit ManagedWindow(std::unique_ptr<QObject> model);
     ~ManagedWindow() override;
 
-    QObject *model() const { return m_model.data(); }
+    QObject *model() const { return m_model.get(); }
     QQuickWindow *window() const;
     bool isClosed() const { return m_closed; }
 
     [[nodiscard]] bool create(const QVariant &viewModel, const WindowOptions &options, const QUrl &url);
     [[nodiscard]] bool activateAndShow(const WindowOptions &options);
     void detach();
+    void closeModel() noexcept;
 
 signals:
     void closed();
@@ -34,9 +35,8 @@ signals:
 
 private:
     void onClosed();
-    void closeModel() noexcept;
 
-    QPointer<QObject> m_model;
+    std::unique_ptr<QObject> m_model;
     QPointer<QQuickWindow> m_window;
     std::unique_ptr<QQmlApplicationEngine> m_engine;
     std::unique_ptr<WindowConductor> m_bridge;

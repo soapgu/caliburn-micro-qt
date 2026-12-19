@@ -26,6 +26,7 @@ struct Observations {
     QStringList order;
     QString scenario;
     bool skipMappings = false;
+    bool deletedOnWorker = false;
     ~Observations() { if (worker.isRunning()) { worker.quit(); worker.wait(); } }
     QObject parent;
     QThread worker;
@@ -64,6 +65,12 @@ public:
         });
     }
     ~ProviderRoot() override {
+        if (state.scenario == "rootThread") {
+            // 非法跨线程候选由所属线程异步回收，不访问主线程的服务或事件记录。
+            state.deletedOnWorker = QThread::currentThread() == &state.worker;
+            ++state.rootsDestroyed;
+            return;
+        }
         try { state.boundAtRootDestruction = IoC::Get<int>() == state.marker; } catch (...) {}
         const auto service = state.windows.lock();
         state.noAssociationAtRootDestruction = !service || !service->windowFor(this);
@@ -105,15 +112,13 @@ public:
     void prepareForShutdown() override {
         ++state.prepares;
         state.order << "prepare";
+        if (state.scenario == "prepareThrows") throw std::runtime_error("准备退出异常");
         WindowManager::prepareForShutdown();
-        if (state.scenario == "prepareThrows" && !withinRelease) throw std::runtime_error("准备退出异常");
     }
     void releaseWindows() override {
         ++state.releases;
         state.order << "release";
-        withinRelease = true;
         WindowManager::releaseWindows();
-        withinRelease = false;
         state.order << "release.complete";
         if (state.scenario == "cleanupSignal") emit windowCleanupFailed();
         if (state.scenario == "releaseThrows" || state.scenario == "exitCodeAndCleanup" || state.scenario == "exitAndReleaseThrows")
@@ -129,12 +134,11 @@ public:
         });
     }
     Observations &state;
-    bool withinRelease = false;
 };
 class LegacyProviderWindows : public IWindowManager
 {
 public:
-    bool showWindow(const QVariant &, const WindowOptions &, const std::optional<QString> &) override { return false; }
+    bool showWindowCore(std::unique_ptr<QObject>, const QVariant &, const WindowOptions &, const std::optional<QString> &) override { return false; }
     QQuickWindow *windowFor(QObject *) const override { return nullptr; }
     bool busy() const override { return false; }
     QObject *currentDialog() const override { return nullptr; }
@@ -272,7 +276,7 @@ protected:
     void onExit() override {
         ++state.exits;
         state.order << "exit";
-        state.aliveAtExit = state.root && state.view;
+        state.aliveAtExit = state.scenario != "rootThread" && state.root && state.view;
         if (state.scenario == "exitThrows" || state.scenario == "exitAndReleaseThrows" ||
             state.scenario == "retainedExitFailure" || state.scenario == "recoverAfterExitFailure")
             throw std::runtime_error("退出钩子异常");
@@ -412,6 +416,11 @@ private slots:
             watchdog.start(10000);
             QCOMPARE(bootstrapper->run(), expected);
             watchdog.stop();
+            if (scenario == "rootThread") {
+                state.worker.quit();
+                QVERIFY(state.worker.wait(3000));
+                QVERIFY(state.deletedOnWorker);
+            }
             QVERIFY(!bootstrapper->install(std::make_shared<TestInstanceProvider>()));
             QCOMPARE(bootstrapper->run(), 1);
             QCOMPARE(state.exits, 1);
@@ -462,25 +471,30 @@ private slots:
                 QMetaObject::invokeMethod(retained.get(), [retained, app] { retained->moveToThread(app->thread()); },
                                           Qt::BlockingQueuedConnection);
             } else if (state.scenario == "serviceParent" || state.scenario.startsWith("subscription")) {
-                QCOMPARE(state.prepares, 2); // 显式准备一次，releaseWindows 内部再次准备。
+                QCOMPARE(state.prepares, 1);
                 QCOMPARE(state.releases, 1);
             }
             QVERIFY(state.rootsCreated <= 1);
             QCOMPARE(state.rootsDestroyed, state.rootsCreated);
             QCOMPARE(state.viewObserved, state.activations > 0);
             if (state.releases) {
+                QCOMPARE(state.prepares, 1);
                 QCOMPARE(state.order.count("release.complete"), 1);
                 QVERIFY(state.order.indexOf("exit") < state.order.indexOf("release.complete"));
             }
             QCOMPARE(state.closeAttempts, state.activations ? 1 : 0);
             QCOMPARE(state.closeHooks, state.closeAttempts);
-            if (state.rootsCreated) {
+            if (state.rootsCreated && scenario != "rootThread") {
                 QVERIFY(state.boundAtRootDestruction);
                 QVERIFY(state.noAssociationAtRootDestruction);
                 QVERIFY(state.noViewAtRootDestruction);
                 QVERIFY(state.order.indexOf("root.destroy") < state.order.indexOf("provider.destroy"));
-                if (state.scenario != "rootParent" && state.scenario != "rootThread")
-                    QVERIFY(state.order.indexOf("release.complete") < state.order.indexOf("root.destroy"));
+                if (state.viewObserved && scenario != "activateThrows") {
+                    QVERIFY(state.order.indexOf("release") < state.order.indexOf("root.destroy"));
+                    QVERIFY(state.order.indexOf("root.destroy") < state.order.indexOf("release.complete"));
+                } else {
+                    QVERIFY(state.order.indexOf("root.destroy") < state.order.indexOf("exit"));
+                }
             }
             if (state.viewObserved) {
                 QCOMPARE(state.order.count("view.destroy"), 1);

@@ -1,6 +1,6 @@
 # Bootstrapper 与应用启动
 
-> A1 框架增量已实现（2026-11-13）：configure 成功后、窗口服务解析前绑定同一个 Provider；框架根和工厂清理后按身份解绑。根持有和 Provider 独占返回统一默认 unique_ptr。没有新增退出钩子，应用辅助对象沿用现有成员释放方式。应用生产路径迁移尚待应用阶段，详见 [A1 框架 IoC 设计](A1框架IoC设计.md)。
+> Bootstrapper 负责创建并转交根模型。默认窗口服务由各自的 `ManagedWindow` 独占主窗和辅助窗模型。已安装 Provider 时，IoC 绑定持续到窗口和工厂释放完毕。详见[框架 IoC 设计](A1框架IoC设计.md)和[普通窗口所有权迁移](下游接入.md#普通窗口所有权迁移)。
 
 框架提供纯 C++ 的 `BootstrapperBase`，应用派生 `AppBootstrapper`。它不向 QML 注册类型，不依赖 Boost.Ext.DI，不创建 QGuiApplication。应用先创建 QGuiApplication，再创建 Bootstrapper，在主线程调用一次 `run()`；应用对象必须比 Bootstrapper 活得更久。
 
@@ -50,11 +50,11 @@ int main(int argc, char *argv[])
 
 应用必须在 `configure()` 中调用 `registerRootFactory<T>()` 显式登记根工厂。Bootstrapper 按 `T::staticMetaObject` 查找工厂，登记类型与请求类型必须一致。即使安装了 Provider，缺少工厂也会导致启动失败。应用可以在工厂内调用具体 Provider 的 `create<T>()`，并使用传入的同一窗口服务装配依赖。
 
-工厂返回 `std::unique_ptr<T>`，根对象须位于应用主线程且没有 QObject 父对象。Bootstrapper 校验后交给私有组件 `BootstrapDetail::RootLifetime` 独占持有。该组件设置 `CppOwnership`，在根对象实现 `IDeactivate` 时订阅关闭尝试，负责退出时的关闭兜底和最终释放。窗口服务借用根 VM，自行管理窗口、引擎和桥接。正常关窗时，默认服务的 `ManagedWindow` 负责停用模型。
+根工厂返回 `std::unique_ptr<T>`。Bootstrapper 把模型移交给窗口服务，默认实现由 ManagedWindow 独占模型并设置 CppOwnership。根模型须位于应用主线程，无 QObject 父对象或逻辑 Parent。启动层只记录展示状态，工厂或激活期间重入会令本次启动失败。
 
-`displayRootViewFor<T>()` 以具体的 `T*` 构造 QVariant，满足 QML 的 `required property` 类型要求。Bootstrapper 把展示配置和独立的 context 传给 `IWindowManager::showWindow()`，窗口角色固定为 `Primary`。
+`IWindowManager::showWindow<T>()` 以具体的 `T*` 构造 QVariant，满足 QML 的 `required property` 类型要求。Bootstrapper 把展示配置和独立的 context 传给 `IWindowManager::showWindow()`，窗口角色固定为 `Primary`。
 
-根展示状态从 `NotRequested` 开始，在调用工厂前进入 `Showing`，完整成功后进入 `Shown`。创建或展示失败、抛异常、重复调用和重入调用都会使展示进入 `Failed`，外层调用不能恢复成功状态。工厂重入时仍接管外层工厂返回的合格根对象，但跳过窗口创建。激活时重入或首次成功后重复展示时，已有窗口仍由服务统一释放。
+根展示状态从 `NotRequested` 开始，在调用工厂前进入 `Showing`，完整成功后进入 `Shown`。创建或展示返回失败、重复调用和重入调用都会使展示进入 `Failed`，外层调用不能恢复成功状态。未捕获的工厂或激活异常交给 `run()` 处理。工厂重入时直接回收外层工厂返回的候选，跳过窗口创建。激活时重入或首次成功后重复展示时，已有窗口仍由服务统一释放。
 
 ## 可选实例提供器
 
@@ -85,9 +85,9 @@ setInstanceProvider 仅允许配置阶段调用一次，拒绝空值；设置期
 
 配置完成后解析窗口服务，验证失败不回退默认服务。线程检查通过且具有生命周期能力的候选会纳入失败清理，包括 parent 或订阅验证失败。线程错误或能力缺失的服务不调用其清理接口。应用适配器应返回尚未投入使用的服务，管理不合格资源的原有所有权和线程销毁责任。
 
-Bootstrapper 持有 shared_ptr<IWindowManager>，生命周期指针仅借用。清理失败通过 subscribeWindowCleanupFailed 订阅，关闭通知通过 IWindowManager::windowClosed 订阅；最终退出时断开连接；不再创建和替换临时默认服务。服务设置 CppOwnership，且不与 QObject parent 同时拥有。
+Bootstrapper 持有 shared_ptr<IWindowManager>，生命周期指针仅借用。清理失败通过 subscribeWindowCleanupFailed 订阅，关闭通知通过 IWindowManager::primaryWindowClosed 订阅；最终退出时断开连接；不再创建和替换临时默认服务。服务设置 CppOwnership，且不与 QObject parent 同时拥有。
 
-根对象使用默认 unique_ptr 所有权；调用方不得主动删除或重设其 QObject parent。退出先结束窗口借用，再释放根和工厂，最后断开服务连接、按绑定身份解绑 IoC，再释放服务及提供器的框架引用。应用若另持共享引用，其销毁时间由应用决定，但 run 返回前窗口仍被显式释放。
+根 VM 在窗口释放时由 ManagedWindow 销毁。模型与工厂析构期间 IoC 绑定仍然有效。应用可保留共享服务引用，框架仍会在 run 返回前显式释放窗口资源。
 
 本机接入验证见 [Bootstrapper 提供器接入验收记录](验收/Bootstrapper提供器接入验收记录.md)。
 
@@ -95,7 +95,7 @@ Bootstrapper 持有 shared_ptr<IWindowManager>，生命周期指针仅借用。�
 
 WindowManager::showWindow 创建根 QQuickWindow 后自行登记所属窗口，并显式显示窗口，不修改业务内容树；服务按需创建独立的 ApplicationModal 窗口。ShellView 不需要声明弹窗宿主，ShellViewModel 不需要暴露窗口服务。ViewLocator 自动提供框架搜索根，内置确认视图通过约定定位；应用可配置业务搜索根并部署同名视图，或显式登记覆盖。
 
-不经过 Bootstrapper 时，同样通过 showWindow 显示借用 VM 的普通窗口，再展示弹窗。attachToWindow / detachFromWindow 是 WindowManager 私有的内部关联机制，不再支持外部 QML 窗口手动接入。Bootstrapper 的根工厂统一接收框架窗口服务。
+不经过 Bootstrapper 时，同样通过 showWindow 转移普通窗口 VM 所有权，再展示弹窗。attachToWindow / detachFromWindow 是 WindowManager 私有的内部关联机制，不再支持外部 QML 窗口手动接入。Bootstrapper 的根工厂统一接收框架窗口服务。
 
 根 View 创建和绑定先于根模型激活。激活前窗口服务建立所属窗口、引擎、关闭桥接和窗口弱关联，因此根激活钩子可以直接 tryClose，或使用注入的 IWindowManager 打开确认弹窗。已有所属窗口或重复 Screen 关联时在创建和激活前拒绝；加载失败不激活，激活异常释放 View 并执行一次关闭收尾。
 
@@ -103,11 +103,11 @@ WindowManager::showWindow 创建根 QQuickWindow 后自行登记所属窗口，�
 
 `run()` 暂时关闭 `quitOnLastWindowClosed`，结束后恢复原值。辅助窗独立关闭不会退出应用。主窗守卫拒绝关闭时，所有仍打开的窗口保持运行。
 
-主窗成功关闭后，窗口服务取消在途弹窗并发送 `windowClosed(根 VM)`。Bootstrapper 将退出操作排入主线程队列，在 `Running` 阶段调用 `exit(0)`。这样既能处理启动期间发起的关闭请求，也能避免 `quit()` 再次向辅助窗发送可被拦截的关闭事件。辅助窗守卫不参与这次退出决定。
+主窗成功关闭后，窗口服务取消在途弹窗并发送 `primaryWindowClosed()`。Bootstrapper 将退出操作排入主线程队列，在 `Running` 阶段调用 `exit(0)`。这样可以处理启动期间发起的关闭请求，辅助窗守卫不参与这次退出决定。
 
-执行 `onExit()` 时，主窗和仍未独立关闭的辅助窗保留各自的 View 和引擎。事件循环返回后，默认窗口服务在 `releaseWindows()` 中先释放辅助窗，再释放主窗。随后 Bootstrapper 释放根 VM。
+执行 `onExit()` 时，成功展示且仍存在的主窗和未独立关闭的辅助窗保留各自的模型、View 和引擎。事件循环返回后，默认窗口服务在 `releaseWindows()` 中先释放辅助窗，再释放主窗。每个窗口的 View 先于其 VM 销毁。
 
-启动失败或外部 quit/exit 时，框架也会清理所有窗口。辅助 VM 由应用持有，须活到窗口服务释放其 View。多屏示例由派生 AppBootstrapper 持有辅助 VM，run 返回前框架已释放窗口。根窗口成功展示且仍存在时，onExit 可以访问根 VM 和 View。若装配或激活失败，窗口服务可能已回收 View。
+根窗口展示失败时，服务回收失败候选，跨线程对象通过所属线程延迟删除。`onExit()` 须容忍根 VM 和 View 均不存在。多屏示例只通过 QPointer 观察主窗和辅助窗的 VM。
 
 ## 启动与退出顺序
 
@@ -118,18 +118,18 @@ WindowManager::showWindow 创建根 QQuickWindow 后自行登记所属窗口，�
 | `ResolvingServices` | 配置成功返回后立即结束登记。已安装 Provider 时先绑定 IoC，再解析窗口服务。否则创建默认服务。校验服务、订阅通知后冻结 ViewLocator。 |
 | `Starting` | 调用 `onStartup()`。必须成功展示一次根窗口，并正常返回。 |
 | `Running` | 进入事件循环。仅处于此阶段的实例响应 `aboutToQuit`，执行退出准备，保留普通窗口及 View。 |
-| `Stopping` | 事件循环返回或启动失败后进入最终清理，补齐退出准备并释放资源。 |
+| `Stopping` | 收到退出通知或启动失败后进入。只执行一次退出准备及应用退出钩子，事件循环返回后释放资源。 |
 | `Stopped` | 清理完成。再次调用 `run()` 返回 1，析构不重复清理。 |
 
-`prepareExit()` 先调用窗口服务的 `prepareForShutdown()` 停用桥接并结束在途弹窗，再兜底关闭根，最后通知应用 `onExit()`。`aboutToQuit` 和最终清理都会准备窗口，默认服务的 `releaseWindows()` 内部也会准备窗口。自定义服务应支持重复准备。根关闭与退出通知分别防重，业务已经调用 `deactivate(true)` 或关闭钩子抛异常时，框架不会再次尝试关闭。
+`prepareExit()` 由 `aboutToQuit` 触发，未进入事件循环或未收到通知时由 `run()` 补齐。窗口服务先停用桥接并结束在途弹窗，再由主窗的 ManagedWindow 兜底停用主模型，最后 Bootstrapper 通知应用 `onExit()`。业务已调用 `deactivate(true)` 或关闭钩子抛异常时不重试。外部直接调用 `exit()` 也遵循这个顺序。
 
-`shutdown()` 在最终清理时调用 `releaseResources()`。先显式释放窗口和 View，再断开根停用订阅、删除根 VM、清空工厂。根与工厂析构期间 IoC 绑定仍然有效。随后断开服务订阅，清空借用的生命周期指针，按身份解绑 IoC，依次释放框架持有的窗口服务和 Provider。`run()` 通过 `qScopeGuard` 在返回前恢复 Qt 原退出策略，包括原值为 false 的情况。
+`releaseResources()` 显式调用 `releaseWindows()` 解除窗口与模型的循环持有，再清空工厂、断开服务订阅、按身份解绑 IoC，最后释放框架持有的窗口服务和 Provider。默认窗口服务可重复准备和释放。`run()` 使用作用域守卫恢复 Qt 原退出策略。
 
-启动失败也会补调 `onExit()`，基类析构只负责兜底清理。窗口准备、根关闭、退出通知及窗口释放分别捕获异常，单步失败后继续清理。自定义服务须在释放时解除所有模型借用，即使抛异常也不能继续持有根 VM 的裸指针。
+启动失败也会补调 `onExit()`，基类析构只负责兜底释放。退出准备、退出通知和窗口释放分别捕获异常，单步失败后继续清理。自定义服务应在报告清理异常前完成其他窗口的释放。
 
 配置失败、缺少工厂、空对象、工厂或启动异常、缺少映射、QML 加载失败及根对象不是窗口都打印诊断并返回 1。正常退出保留 Qt 事件循环退出码；如果原退出码为 0 但清理失败，返回 1。
 
-Bootstrapper 保留一个根 VM，窗口服务支持一个主窗和多个辅助窗。仅支持本地或 qrc QML 和同步生命周期；远程 QML、异步生命周期和运行时模块加载不在范围内。
+Bootstrapper 每次启动只展示一个根窗口。窗口服务支持一个主窗和多个辅助窗，使用本地或 qrc QML 和同步生命周期。
 
 ## 4C 集合导航接入与退出
 
@@ -147,7 +147,7 @@ showWindow 职责迁移及新增所有权/失败清理回归见 [根窗口职责
 
 CaliburnBootstrapperTests 验证具体类型注入、Home 装载、根生命周期、View 先于 VM 释放、重复运行保护、失败清理和异常退出，并覆盖 configure 中查询后继续登记、进入 onStartup 前已经冻结以及 configure 失败不自动冻结。各场景由 CTest 在独立进程运行：注册表的映射和冻结状态均为进程级，不同场景需要为同一类型使用不同映射或保留空表；显式冻结不消除这项隔离需求。实际 AppBootstrapper 另有窗口关闭退出的集成场景。
 
-回归用例还覆盖工厂和激活钩子内的展示重入、未运行实例对退出信号的隔离、服务解析期间拒绝登记，以及正常退出、配置失败、启动异常和释放异常时两种 Qt 退出策略的恢复。私有成员布局已调整，下游应用应重新编译，现有公开及受保护方法的签名保持不变。
+回归用例还覆盖工厂和激活钩子内的展示重入、未运行实例对退出信号的隔离、服务解析期间拒绝登记，以及正常退出、配置失败、启动异常和释放异常时两种 Qt 退出策略的恢复。私有成员布局已调整，下游应用应重新编译，Bootstrapper 的业务入口保持不变，窗口服务接口迁移见 [WindowManager](WindowManager.md)。
 
 以下保留 2026-10-06 原始 Bootstrapper 验收结果；4B 历史结果见 [4B 验收记录](验收/4B验收记录.md)，当前结果见 [4C 验收记录](验收/4C验收记录.md)。原始环境为 macOS arm64 / Qt 6.8.3：
 
@@ -162,13 +162,13 @@ CaliburnBootstrapperTests 验证具体类型注入、Home 装载、根生命周�
 
 ## Parent 协议与根生命周期
 
-根 Shell 的逻辑 parentViewModel 为空；Bootstrapper 继续持有根 unique_ptr，不实现 IConductor，也不作为逻辑 Parent。退出先关闭根生命周期，再释放根 View/引擎，最后释放根 VM。已初始化单项 Conductor 关闭时仅处理当前项；普通停用后的旧对象不补发关闭生命周期，集合型清理全部成员；QObject 父树兜底回收未处理的延迟删除项。
+根 Shell 的逻辑 parentViewModel 为空；ManagedWindow 持有根 unique_ptr，Bootstrapper 不实现 IConductor，也不作为逻辑 Parent。退出先关闭根生命周期，再释放根 View/引擎，最后释放根 VM。已初始化单项 Conductor 关闭时仅处理当前项；普通停用后的旧对象不补发关闭生命周期，集合型清理全部成员；QObject 父树兜底回收未处理的延迟删除项。
 
 Screen.tryClose 优先委托逻辑 Parent IConductor，否则直接关闭弱关联窗口；非 Conductor 的逻辑 Parent 也走窗口回退。桥接先拒绝原关闭事件，在调用栈退出后询问根 canClose，获准后再次调用窗口 close；其他 QML 处理仍可拒绝。根直接完成 deactivate(true) 时反向关窗，不重复守卫。普通停用不关窗；无有效关联时只诊断，不缓存请求。
 
 5A/5B 的能力及历史验收继续保留。当前增量补齐根窗口双向桥接及 CM 风格 void 启动、退出钩子，见 [根窗口验收记录](验收/根窗口关闭守卫与生命周期验收记录.md)。旧 bool onStartup 重写需迁移为 void；onExit 从事件循环返回后前移到 aboutToQuit。配置和启动失败仍补调退出通知。直接 exit 或强制清理不询问守卫，多窗口和系统强制终止交互不在范围内。
 
-独立模态窗口改造后，aboutToQuit 和最终 shutdown 都在根生命周期之前解除窗口服务关联，强制完成弹窗 Future，并保证弹窗 View/窗口先于引擎释放。onExit 时根 VM 和根 View 仍存活。见 [独立模态窗口验收](验收/独立模态窗口验收记录.md)。
+退出准备在根生命周期收尾前解除弹窗宿主关联、强制完成在途 Future，保证弹窗 View 和窗口先于引擎释放。见 [独立模态窗口验收](验收/独立模态窗口验收记录.md)。
 
 第七批将配置冻结与根窗口定位统一迁入 [ViewLocator](ViewLocator.md)，示例通过模块资源根定位 Shell/Home/Detail。后续 QObject 接口化已放宽根工厂类型，本轮进一步采用先创建绑定、再激活显示及直接关闭弱关联窗口的顺序，所有权和退出钩子寿命保持不变。
 

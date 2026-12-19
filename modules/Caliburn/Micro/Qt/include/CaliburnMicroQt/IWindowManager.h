@@ -9,6 +9,8 @@
 #include <QVariant>
 #include <memory>
 #include <optional>
+#include <type_traits>
+#include <utility>
 
 class QQuickWindow;
 
@@ -22,10 +24,16 @@ class IWindowManager : public QObject
     Q_PROPERTY(QObject *currentDialog READ currentDialog NOTIFY currentDialogChanged)
 public:
     using QObject::QObject;
-    // 借用普通窗口 VM；保留 QVariant 中的具体指针类型供 QML 初始属性注入。
-    [[nodiscard]] virtual bool showWindow(const QVariant &viewModel,
-                                          const WindowOptions &options = {},
-                                          const std::optional<QString> &context = std::nullopt) = 0;
+    // 按值接管模型，失败也消耗所有权。擦除类型前保留 QML 所需的具体指针。
+    template<class T>
+    [[nodiscard]] bool showWindow(std::unique_ptr<T> model,
+                                  const WindowOptions &options = {},
+                                  const std::optional<QString> &context = std::nullopt)
+    {
+        static_assert(std::is_base_of_v<QObject, T>, "窗口模型必须继承 QObject");
+        const auto typedModel = QVariant::fromValue(model.get());
+        return showWindowCore(std::move(model), typedModel, options, context);
+    }
     // 借用指针，仅供启动层诊断；资源释放后失效，调用者应使用 QPointer。
     virtual QQuickWindow *windowFor(QObject *viewModel) const = 0;
     virtual bool busy() const = 0;
@@ -34,8 +42,14 @@ public:
                                                  QObject *requester,
                                                  const DialogOptions &options = {},
                                                  const std::optional<QString> &context = std::nullopt) = 0;
+protected:
+    [[nodiscard]] virtual bool showWindowCore(std::unique_ptr<QObject> model,
+                                              const QVariant &typedModel,
+                                              const WindowOptions &options,
+                                              const std::optional<QString> &context) = 0;
 signals:
-    // 参数是已关闭窗口对应的 VM，可能在关闭生命周期中销毁而为空。
+    void primaryWindowClosed();
+    // 仅供同步观察，长期使用须先转为 QPointer。
     void windowClosed(QObject *viewModel);
     void busyChanged();
     void currentDialogChanged();

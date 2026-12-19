@@ -106,7 +106,7 @@ Conductor 负责回收已接管且关闭退出管理的对象，包括单项替�
 
 内部 ViewModelLifetime 仅由 Conductor 接管成员时创建，跟踪 ViewHost 为这些成员创建的实际 View。回收请求驱动仍关联旧 VM 的宿主清空模型，等全部已登记 View 销毁后安排 VM deleteLater；没有 View 的对象直接安排延迟删除。存在 View 借用时，VM 暂时脱离 QObject 父树，避免 Conductor 提前析构导致 VM 先于 View 释放；管理者析构也会将仍被 View 借用的成员交给此流程。View 全部释放后，VM 交回仍存活的原所有者（或同线程应用对象）作父树兜底，退出时事件循环已停止也能回收。待回收对象不能重新选择或装配。应用不再提供 afterViewReleased 回调。自定义页面宿主应使用 ViewHostState，创建 View 后调用 retainView(view)，并在 modelChanged 后卸载旧 View；直接借用 VM 的任意外部指针不属于框架追踪范围。
 
-根窗口 VM、当前多屏示例的辅助窗口 VM 和模态框根 VM 不建立借用登记，也不创建 ViewModelLifetime。它们的删除分别由 Bootstrapper、应用持有者及 WindowManager 的弹窗收尾路径负责，沿用先释放 View 再释放 VM 的顺序。窗口桥接不接入页面回收协调器；ViewHost 对非 Conductor 成员只提供弱引用保护和装配，不加入回收流程。
+根窗口 VM、当前多屏示例的辅助窗口 VM 和模态框根 VM 不建立借用登记，也不创建 ViewModelLifetime。普通窗口由 ManagedWindow 独占并释放模型，弹窗由 DialogSession 协调回收，沿用先释放 View 再释放 VM 的顺序。已接管的 Conductor 成员不能再次移交给窗口服务。窗口桥接不接入页面回收协调器；ViewHost 对非 Conductor 成员只提供弱引用保护和装配，不加入回收流程。
 
 意外销毁当前项时公共基类清空 QPointer 并通知；集合成员销毁同时移除记录，不自动导航。父级关闭收尾及自动回收改变原有行为，消费工程需重新编译；应用恢复页面应使用工厂新建，不得保存已关闭 VM 的裸指针再激活。
 

@@ -6,11 +6,13 @@
 
 ```cpp
 using DialogResult = std::optional<bool>;
-bool showWindow(const QVariant &viewModel,
+template<class T>
+bool showWindow(std::unique_ptr<T> model,
                 const WindowOptions &options = {},
                 const std::optional<QString> &context = std::nullopt);
 QQuickWindow *windowFor(QObject *viewModel) const;
-// 信号参数为 VM；只在普通窗口实际关闭后发送。
+// 主窗正常关闭时额外发送专用信号。
+void primaryWindowClosed();
 void windowClosed(QObject *viewModel);
 QFuture<DialogResult> showDialogAsync(std::unique_ptr<QObject> viewModel,
                                     QObject *requester,
@@ -28,7 +30,7 @@ true 表示接受，false 表示明确取消；空值表示 Escape、标题栏�
 
 | 私有类型 | 生命周期与职责 |
 |---|---|
-| `ManagedWindow` | 每个普通窗口对应一个实例。独占 QML 引擎和关闭桥接，借用调用方的模型。 |
+| `ManagedWindow` | 各自独占一个普通窗口的模型、QML 引擎和关闭桥接。 |
 | `DialogSession` | 每次弹窗请求对应一个会话。负责校验、模型接管、关闭和异常处理、焦点恢复及 Future 交付。 |
 | `DialogWindow` | 承载弹窗业务 View，处理外观、内容布局、屏幕范围内的居中定位和 Escape。 |
 | `WindowConductor`、`WindowViewBinding` | 普通窗口和弹窗共用的关闭桥接及 Screen 弱关联。 |
@@ -37,7 +39,7 @@ true 表示接受，false 表示明确取消；空值表示 Escape、标题栏�
 
 `ManagedWindow::create()` 加载并配置隐藏的 QML 窗口。主窗创建成功后，服务先关联主窗和引擎，再调用 `activateAndShow()` 建立关闭桥接、创建原生资源、激活模型并显示窗口。因此根模型可以在激活钩子里打开弹窗。任一步骤失败时，服务撤销该窗口的登记并释放已创建的资源。
 
-普通窗口实际关闭时先处理模型关闭，再由服务协调其他窗口并发送 `windowClosed`。强制释放时，服务先移除登记，随后由 `ManagedWindow` 析构解除桥接、销毁引擎和 View，最后对尚未尝试关闭的模型执行收尾。
+普通窗口实际关闭时先处理模型关闭。主窗关闭还会取消在途弹窗并发送 `primaryWindowClosed()`。两类窗口都会发送 `windowClosed(QObject *)`。强制释放时，服务先移除登记，随后由 `ManagedWindow` 析构解除桥接、销毁引擎和 View，最后对尚未尝试关闭的模型执行收尾。
 
 ### 弹窗会话状态
 
@@ -47,7 +49,7 @@ true 表示接受，false 表示明确取消；空值表示 Escape、标题栏�
 
 ## 可选能力与主动关闭
 
-普通窗口和弹窗均按需查询 IActivate、IDeactivate 和 IGuardClose。缺少激活或停用接口时跳过生命周期，缺少守卫时默认允许关闭。只有弹窗接管模型时才检查 IChild 的逻辑 Parent。QObject 父关系仍单独决定所有权。
+普通窗口和弹窗均按需查询 IActivate、IDeactivate 和 IGuardClose。缺少激活或停用接口时跳过生命周期，缺少守卫时默认允许关闭。两类窗口只接收无 QObject 父对象且无逻辑 Parent 的模型。
 
 窗口通过 IDeactivate 的带 QObject 上下文订阅方法接收尝试停用和完成通知。deactivated(true) 反向关闭窗口，deactivated(false) 不关窗；尝试关闭后不自动重试生命周期，即使钩子抛异常。
 
@@ -55,26 +57,48 @@ Screen.tryClose(result) 优先委托逻辑 Parent Conductor，否则通过内部
 
 ## 普通窗口职责与所有权
 
-showWindow 借用与服务同线程的 QObject，不检查或修改模型的逻辑 Parent。参数以 `QVariant::fromValue(具体类型指针)` 构造，保留具体类型供 QML required 属性注入。调用方持有 VM，服务设置 CppOwnership 并管理窗口资源；不会删除或接管普通窗口 VM。Bootstrapper 的 displayRootView 只委托此入口并记录结果。
+`showWindow(std::unique_ptr<T>)` 按值接管模型，失败也会消费候选。模板在擦除类型前构造带有具体 `T*` 的 QVariant，供 QML 的 required 属性注入。请传入实际模型类型的独占指针。禁止把栈对象、Conductor 成员或其他所有者持有的裸指针重新包装为 unique_ptr。
+
+模型必须没有 QObject 父对象和逻辑 Parent，调用方和模型须与服务同线程。跨线程候选通过 `deleteLater()` 交由所属线程回收，需要该线程处理延迟删除。模型移交后不得主动删除或重新设置 QObject 父对象。需要持续访问时，在移交前保存 `QPointer<T>`。
+
+```cpp
+auto model = std::make_unique<DisplayViewModel>(fourScreen);
+QPointer<DisplayViewModel> display = model.get();
+WindowOptions options;
+options.role = WindowRole::Auxiliary;
+if (!windows->showWindow(std::move(model), options))
+    return;
+QPointer<QQuickWindow> view = windows->windowFor(display);
+```
 
 单服务支持一个主窗和多个辅助窗。WindowOptions.role 默认为 WindowRole::Primary，重复主窗、弹窗请求未结束或 VM 已关联窗口时拒绝。WindowRole::Auxiliary 要求已有可用主窗；辅助窗独立创建引擎、桥接和原生窗口，不作为弹窗所属窗口。仅接纳本地或 qrc 映射，普通 View 必须直接为 QQuickWindow，不包装 Item。服务创建 QQmlApplicationEngine、注入 typed 模型和初始 visible=false、加载并校验 View、登记所属窗口并建立关闭桥接，然后调用 create() 创建隐藏的原生窗口资源，再激活模型，最后显式 show。普通窗口不占用 busy/currentDialog；根激活钩子中可以使用已关联的所属窗口打开弹窗。
 
 参数、映射和加载失败诊断后返回 false；加载失败不激活模型，立即释放部分创建资源，服务可再次显示。激活异常先解除桥接并销毁 View，再对已经进入展示生命周期的模型执行一次关闭收尾，原异常继续传播。实际普通窗口关闭后的停用由服务执行，已尝试关闭的生命周期不重复；关闭异常在 Qt 回调中捕获并发出 windowCleanupFailed，Bootstrapper 据此保留失败退出码。
 
-主窗成功关闭后，服务取消在途弹窗并保留普通窗口资源。仍打开的辅助窗不会被要求关闭，其守卫也不会被询问。辅助窗独立关闭时，服务仅排队释放该窗口的 View 和引擎，不影响主窗或其他辅助窗，也不自动重建。
+主窗成功关闭后，服务取消在途弹窗并保留普通窗口资源。仍打开的辅助窗不会被要求关闭，其守卫也不会被询问。辅助窗独立关闭时，服务仅排队释放该窗口的 View、引擎和模型，不影响主窗或其他辅助窗，也不自动重建。
 
-窗口关闭生命周期执行后发送 `windowClosed(viewModel)`，VM 若在钩子中销毁则参数为空。强制销毁或退出释放不发送此正常关闭信号。调用方须让借用 VM 活到资源释放。VM 或窗口意外销毁时，在当前析构栈退出后排队清理剩余自建资源，旧清理随对应的 `ManagedWindow` 销毁而取消。服务不保留对 Bootstrapper、根工厂或业务类型的依赖。
+普通窗口正常关闭时发出 `windowClosed(viewModel)`，主窗还会发出 `primaryWindowClosed()`。信号中的裸指针仅供同步观察，避免在排队回调中访问已销毁的模型。退出释放和意外销毁不发送正常关闭信号。窗口意外销毁时，服务排队清理对应的资源。旧窗口的待处理清理会随其管理对象一起销毁。
 
 WindowManager 同时实现独立的 `IWindowManagerLifecycle` 接口，提供两阶段清理：
 
 ```cpp
-void prepareForShutdown(); // 停用桥接、结束弹窗，保留普通窗口及 View。
-void releaseWindows();     // 释放自建窗口与引擎，兜底关闭仍未关闭的普通 VM。
+void prepareForShutdown(); // 停用桥接、取消弹窗、兜底停用主模型，保留普通窗口资源。
+void releaseWindows();     // 释放辅助窗，再释放主窗。每个窗口的 View 先于模型销毁。
 ```
 
-所有操作在应用主线程执行。Bootstrapper 在 `aboutToQuit` 中准备退出、关闭根并执行 `onExit()`，此时仍保留主窗和未独立关闭的辅助窗资源。事件循环返回后，`releaseWindows()` 先释放辅助窗，再释放主窗，最后由 Bootstrapper 删除根 VM。
+Bootstrapper 在主线程响应 `aboutToQuit`，调用 `prepareForShutdown()` 后执行 `onExit()`。主模型的关闭只尝试一次，未独立关闭的辅助模型仍保留到最终清理。事件循环返回后，Bootstrapper 调用 `releaseWindows()`。每个 ManagedWindow 先解除桥接、销毁引擎和 View，再对已进入激活阶段且尚未尝试关闭的模型执行收尾，最后销毁模型。
 
-独立使用 WindowManager 时，关闭主窗不会自动释放辅助窗。调用方须在删除借用的 VM 前调用 `releaseWindows()`，或确保窗口服务先于这些 VM 析构。强制释放先销毁普通 View，再执行尚未尝试的 VM 关闭，不询问交互守卫。两阶段能力不加入业务 IWindowManager 的请求协议，旧服务实现无需增加新方法。
+**独立使用时必须显式释放。** VM 可以通过业务依赖持有 `shared_ptr<IWindowManager>`，窗口服务也通过 ManagedWindow 持有 VM。单纯丢弃外部共享指针可能让双方都无法析构。将作用域守卫放在覆盖整个窗口使用期的作用域内，确保正常返回与异常路径都能打破这个环。
+
+```cpp
+auto windows = std::make_shared<WindowManager>();
+const auto cleanup = qScopeGuard([&] { windows->releaseWindows(); });
+if (!windows->showWindow(std::make_unique<ShellViewModel>(windows)))
+    return 1;
+return app.exec();
+```
+
+使用 Bootstrapper 时框架已负责释放。强制释放不会再次询问交互守卫。
 
 可从同一个服务对象查询生命周期能力：
 
@@ -118,7 +142,7 @@ options.backgroundColor = QColor(QStringLiteral("#FFFFFF"));
 auto future = windows->showDialogAsync(std::move(dialog), this, options);
 ```
 
-普通窗口关闭后发送 windowClosed(QObject *viewModel)，参数是 VM 而非窗口。Bootstrapper 仅处理根 VM 的关闭通知，辅助窗关闭不会触发应用退出。框架不为普通窗口自动绑定 Esc；既有模态弹窗 Escape 行为保持不变。
+Bootstrapper 只订阅 `primaryWindowClosed()` 触发应用退出，辅助窗关闭不会触发退出。框架不为普通窗口自动绑定 Esc，既有模态弹窗 Escape 行为保持不变。
 
 ## 内部窗口关联
 
@@ -128,7 +152,7 @@ auto future = windows->showDialogAsync(std::move(dialog), this, options);
 
 不经过 Bootstrapper 时，同样先调用 showWindow 显示普通窗口，再通过 showDialogAsync 展示弹窗。替换主窗须先 releaseWindows，再调用 showWindow；新增辅助窗使用 Auxiliary 角色，辅助窗候选加载或激活失败只清理该候选。prepareForShutdown 是应用退出准备入口，执行后不能继续使用该窗口展示弹窗；恢复展示须释放旧窗口并重新创建。
 
-退出准备、所属窗口或引擎销毁会强制清理弹窗并结束 Future，不询问交互守卫。普通窗口及引擎由服务持有，普通窗口 VM 仍由调用方持有。
+退出准备、所属窗口或引擎销毁会强制清理弹窗并结束 Future，不询问交互守卫。普通窗口的模型和引擎由 ManagedWindow 独占。
 
 ## 展示与关闭守卫
 
@@ -160,7 +184,15 @@ ConfirmationRequest 保存文案，ConfirmActionViewModel 仅接收 Confirmation
 
 ## 迁移与 CM 对齐边界
 
-公开 closeDialog 已移除，调用方改用 vm->tryClose(result)；ConfirmActionViewModel 构造时不再传入窗口服务。相关消费工程需同步修改并重新编译。自定义实现 IWindowManager 的类须支持 showWindow(viewModel, options, context)、windowFor，以及 showDialogAsync(viewModel, requester, options, context)；覆盖方法的测试替身也须同步签名。原有 showWindow(vm)、showWindow(vm, options)、showDialogAsync(vm, requester) 和 showDialogAsync(vm, requester, options) 均继续有效，不需要插入 std::nullopt。直接在末尾追加可选 context，不添加兼容重载；自定义实现及覆写仍需同步新签名，接口实现与消费工程须重新编译。普通窗口传入 typed QVariant 并借用 VM，不能复用 showDialogAsync 的 unique_ptr 接管约定。
+普通窗口旧版 `showWindow(QVariant)` 借用接口已删除。调用方改用 `showWindow(std::move(model), options, context)`，需要重新展示时创建新模型。自定义服务及测试替身改为覆盖以下受保护的虚方法，并重新编译。
+
+```cpp
+bool showWindowCore(std::unique_ptr<QObject> model, const QVariant &typedModel,
+                    const WindowOptions &options,
+                    const std::optional<QString> &context) override;
+```
+
+使用 `model` 管理寿命，使用 `typedModel` 注入同一对象。自定义服务须在主窗正常关闭时发送 `primaryWindowClosed()`，保留通用关闭通知。接入 Bootstrapper 时，还须实现退出准备、资源释放与失败通知，保证根模型在退出钩子前完成停用。弹窗 API 保持不变，业务可调用 `vm->tryClose(result)` 提交结果。
 
 旧 DialogHost、DialogHostState 及其 manager/available/requestId/failed/dismiss/released 手动宿主协议已移除。应用应删除旧 QML 宿主声明，由 Bootstrapper 委托 showWindow 创建窗口，或在独立用法中直接调用 showWindow。原公开 attachToWindow / detachFromWindow 已收为 private，外部窗口手动接入不再支持。内部 DialogWindow 为私有 C++ 类型，不注册为公开 QML 类型；旧 DialogWindow.qml 资源已移除，测试和业务不得依赖其内部属性作为 SDK。
 
@@ -170,6 +202,6 @@ ConfirmationRequest 保存文案，ConfirmActionViewModel 仅接收 Confirmation
 
 ## context 视图选择
 
-context 是独立的 `const std::optional<QString>&` 参数，默认 `std::nullopt`：showWindow 的第三个参数、showDialogAsync 的第四个参数，均位于 options 之后。根窗口通过 `displayRootViewFor<T>(options, context)` 传递。WindowOptions 和 DialogOptions 仅保留展示配置，不保存 context。普通窗口将该参数传给 ViewLocator，弹窗预检与实际 ViewHost 装配使用同一个 context；指定 context 未匹配时窗口返回 false，弹窗 Future 以异常完成，不回退默认 View。参数职责与定位行为参考 CM 3.2.0；Qt 保留弹窗必填 requester 第二位，并将 context 追加到末尾以兼容旧业务调用，参数顺序不照搬 CM。只使用原有参数的业务调用无需修改；覆写签名仍须迁移，并重新编译消费工程。
+context 是独立的 `const std::optional<QString>&` 参数，默认 `std::nullopt`：showWindow 的第三个参数、showDialogAsync 的第四个参数，均位于 options 之后。根窗口通过 `displayRootViewFor<T>(options, context)` 传递。WindowOptions 和 DialogOptions 仅保留展示配置，不保存 context。普通窗口将该参数传给 ViewLocator，弹窗预检与实际 ViewHost 装配使用同一个 context；指定 context 未匹配时窗口返回 false，弹窗 Future 以异常完成，不回退默认 View。参数职责与定位行为参考 CM 3.2.0；Qt 保留弹窗必填 requester 第二位，并将 context 追加到末尾以兼容旧业务调用，参数顺序不照搬 CM。普通窗口调用方须迁移模型所有权并重新编译。
 
 context 只控制 View 选择，不放宽同一 VM 只能关联一个受管窗口的约束，不增加实例缓存或改变关闭守卫和所有权。完整用法见 [Multi-View](Multi-View.md)。

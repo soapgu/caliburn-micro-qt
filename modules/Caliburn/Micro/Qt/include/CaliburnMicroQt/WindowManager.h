@@ -22,13 +22,10 @@ class WindowManager : public IWindowManager, public IWindowManagerLifecycle
 public:
     explicit WindowManager(QObject *parent = nullptr);
     ~WindowManager() override;
-    [[nodiscard]] bool showWindow(const QVariant &viewModel,
-                                   const WindowOptions &options = {},
-                                   const std::optional<QString> &context = std::nullopt) override;
     QQuickWindow *windowFor(QObject *viewModel) const override;
-    // 停用普通窗口桥接并结束弹窗；保留普通 View 供应用退出钩子使用。
+    // 停用普通窗口桥接、结束弹窗并停用主模型，保留 View 和模型供退出钩子访问。
     void prepareForShutdown() override;
-    // 释放自建窗口/引擎并兜底关闭借用 VM；不删除 VM。
+    // 先释放辅助窗再释放主窗，包括窗口各自的模型。
     void releaseWindows() override;
     QMetaObject::Connection subscribeWindowCleanupFailed(
             QObject *context, std::function<void()> callback) override;
@@ -41,6 +38,9 @@ public:
 signals:
     // 普通窗口关闭生命周期异常已捕获；应用可据此保留失败退出码。
     void windowCleanupFailed();
+protected:
+    bool showWindowCore(std::unique_ptr<QObject> model, const QVariant &typedModel,
+                        const WindowOptions &options, const std::optional<QString> &context) override;
 private:
     using ManagedWindow = WindowDetail::ManagedWindow;
     using DialogSession = WindowDetail::DialogSession;
@@ -63,5 +63,6 @@ private:
     QMetaObject::Connection m_engineDestroyed;
     QMetaObject::Connection m_windowDestroyed;
     bool m_releasing = false;
+    bool m_prepared = false;
     bool m_destroying = false;
 };

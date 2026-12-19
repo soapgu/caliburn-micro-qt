@@ -1,3 +1,4 @@
+#include <QScopeGuard>
 #include "LoggingRuntime.h"
 #include "ExampleLog.h"
 #include "AppBootstrapper.h"
@@ -136,15 +137,16 @@ int main(int argc, char **argv)
         if (scenario == QStringLiteral("dialogFailure"))
             ViewLocator::registerView<ConfirmActionViewModel>(QUrl(QStringLiteral("qrc:/missing-dialog.qml")));
         if (!ViewLocator::freeze()) return 19;
-        ProbeScreen model;
+        auto model = std::make_unique<ProbeScreen>();
+        QPointer<ProbeScreen> requester = model.get();
         WindowManager windows;
-        if (!windows.showWindow(QVariant::fromValue(&model))) return 12;
+        const auto cleanup = qScopeGuard([&] { windows.releaseWindows(); });
+        if (!windows.showWindow(std::move(model))) return 12;
         auto future = windows.showDialogAsync(std::make_unique<ConfirmActionViewModel>(
-            ConfirmationRequest{QStringLiteral("Test"), QStringLiteral("Confirm?")}), &model);
+            ConfirmationRequest{QStringLiteral("Test"), QStringLiteral("Confirm?")}), requester);
         if (scenario == QStringLiteral("dialogFailure")) {
             if (!future.isFinished()) return 13;
             try { future.result(); return 14; } catch (const std::exception &) {}
-            windows.releaseWindows();
             return 0;
         }
         if (!windows.currentDialog()) return 15;
@@ -160,7 +162,6 @@ int main(int argc, char **argv)
         poll.start(10);
         const int result = app.exec();
         if (result || !future.result().value_or(false)) return 17;
-        windows.releaseWindows();
         return 0;
     }
     return 18;
