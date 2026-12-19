@@ -313,6 +313,28 @@ cmake --build build
 
 QML 测试使用 offscreen/software；CI 不替代 Cocoa 人工窗口操作或麒麟验收。Qt 安装缓存用于减少重复下载，测试报告及配置日志保存 7 天，可在每次运行的附件中下载。工作流文件位于 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
 
+## 1.4 版本发布
+
+1.4 统一了主窗口和辅助窗口的模型所有权，简化了根工厂和应用退出流程。CMake 项目版本为 `1.4.0`，QML 导入仍为 `Caliburn.Micro.Qt 1.0`。
+
+- 每个 `ManagedWindow` 独占对应的窗口模型，负责激活、关闭和销毁。Bootstrapper 移除了 `RootLifetime`，不再持有或重复关闭根模型。
+- 主窗口获准关闭后，辅助窗口的关闭守卫不会阻止应用退出。正常执行 `onExit()` 时仍可访问主窗口和未独立关闭的辅助窗口资源。事件循环返回后先释放辅助窗口，再释放主窗口，每个 View 都先于对应模型销毁。
+- 根工厂统一为无参函数。派生 Bootstrapper 可通过受保护的 `windowManager()` 读取已解析的服务。Boost.DI、Provider 和业务层共享窗口服务的方式保持不变。
+
+### 从 v1.3.0 升级
+
+**本版有两项破坏性 C++ API 变更。** 将 FetchContent 的 `GIT_TAG` 设为 `v1.4.0`，迁移调用点后重新配置并完整编译应用及其依赖。
+
+| 旧接口 | 新接口 |
+|---|---|
+| `showWindow(QVariant::fromValue(vm.get()))` | `showWindow(std::move(vm))` |
+| `registerRootFactory<T>()` 接收带 `std::shared_ptr<IWindowManager>` 参数的工厂 | 传入返回 `std::unique_ptr<T>` 的无参工厂 |
+
+- 普通窗口展示失败也会消耗模型。需要持续观察时，在移交前保存 `QPointer`。自定义窗口服务须覆盖 `showWindowCore()`，主窗口正常关闭时发送 `primaryWindowClosed()`。独立使用窗口服务时，确保所有退出路径都调用 `releaseWindows()`，解除模型与服务之间的循环持有。
+- 使用 IoC 时可直接在工厂内创建模型。手动注入时，在工厂执行时调用 `windowManager()`。`configure()` 期间服务尚未解析。根窗口展示失败时，`onExit()` 应允许根模型已经销毁。
+
+[下游迁移示例](https://github.com/soapgu/caliburn-micro-qt/blob/v1.4.0/docs/下游接入.md) · [完整变更](https://github.com/soapgu/caliburn-micro-qt/compare/v1.3.0...v1.4.0)
+
 ## 1.3 版本发布
 
 本次发布统一了窗口、页面与根模型的生命周期管理。CMake 项目版本为 `1.3.0`，QML 导入仍为 `Caliburn.Micro.Qt 1.0`。已有的应用启动、IoC 和窗口服务接口保持不变。
