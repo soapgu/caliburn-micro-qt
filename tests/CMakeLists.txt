@@ -269,7 +269,7 @@ qt_add_resources(CaliburnBootstrapperProviderTests provider_fixtures PREFIX /tes
     FILES fixtures/ProviderRoot.qml)
 target_link_libraries(CaliburnBootstrapperProviderTests PRIVATE
     CaliburnMicroQtplugin Caliburn::MicroQt Qt6::Test Qt6::Quick Qt6::QuickControls2)
-foreach(scenario IN ITEMS success normalClose dialogIdentity legacy legacyNull legacyThrows
+foreach(scenario IN ITEMS success normalClose dialogIdentity directFactory iocFactory legacy legacyNull legacyThrows
         nullSet repeatSet configureFailure configureThrows serviceMissing serviceThrows missingLifecycle
         serviceParent serviceThread subscriptionFailure subscriptionThrows rootMissing rootThrows
         rootNull rootParent rootThread showFailure
@@ -284,8 +284,7 @@ foreach(scenario IN ITEMS success normalClose dialogIdentity legacy legacyNull l
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software" TIMEOUT 15)
 endforeach()
 
-add_executable(CaliburnIoCTests cpp/tst_ioc.cpp)
-target_include_directories(CaliburnIoCTests PRIVATE "${PROJECT_SOURCE_DIR}/modules/Caliburn/Micro/Qt/src")
+add_executable(CaliburnIoCTests cpp/tst_ioc.cpp support/TestIoCAccess.cpp)
 target_link_libraries(CaliburnIoCTests PRIVATE Caliburn::MicroQt Qt6::Test)
 add_test(NAME ioc COMMAND CaliburnIoCTests)
 set_tests_properties(ioc PROPERTIES TIMEOUT 30)

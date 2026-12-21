@@ -1,8 +1,10 @@
 #include <CaliburnMicroQt/IoC.h>
-#include "IoCBinding.h"
+#include <CaliburnMicroQt/IoCBinding.h>
 #include "../support/TestInstanceProvider.h"
 #include <QtTest>
 #include <thread>
+
+std::shared_ptr<int> resolveMarkerFromOtherUnit();
 
 namespace {
 using IoC = TypedIoC<TestInstanceProvider>;
@@ -61,6 +63,7 @@ private slots:
             IoCDetail::Binding binding(provider);
             retained = IoC::Get<int>();
             QCOMPARE(retained, value);
+            QCOMPARE(resolveMarkerFromOtherUnit(), value);
             QCOMPARE(retained, provider->resolve<int>());
             QVERIFY(!retained.owner_before(value) && !value.owner_before(retained));
             auto first = IoC::Create<Value>();
@@ -77,7 +80,40 @@ private slots:
             QVERIFY(IoC::Create<Value>());
         }
         QCOMPARE(retained, value);
+        QCOMPARE(errorOf(resolveMarkerFromOtherUnit).code(), InstanceErrorCode::CreationFailed);
         QCOMPARE(errorOf([] { IoC::Get<int>(); }).code(), InstanceErrorCode::CreationFailed);
+    }
+    void providerTypeIsolation() {
+        using OtherProvider = InstanceProvider<TestInjector>;
+        using OtherIoC = TypedIoC<OtherProvider>;
+        int calls = 0;
+        TestInjector first, second;
+        first.beforeCreate = second.beforeCreate = [&] { ++calls; };
+        auto provider = std::make_shared<TestInstanceProvider>(first);
+        auto other = std::make_shared<OtherProvider>(second);
+        {
+            IoCDetail::Binding binding(provider);
+            // 即使另一类型是已安装类型的基类，也必须拒绝，不能调用后端。
+            const auto get = errorOf([] { OtherIoC::Get<int>(); });
+            const auto create = errorOf([] { OtherIoC::Create<Value>(); });
+            QCOMPARE(get.code(), InstanceErrorCode::TypeMismatch);
+            QCOMPARE(get.operation(), InstanceOperation::Resolve);
+            QVERIFY(get.request().type == typeid(int));
+            QVERIFY(get.request().name.isEmpty());
+            QVERIFY(QByteArray(get.what()).contains(typeid(TestInstanceProvider).name()));
+            QVERIFY(QByteArray(get.what()).contains(typeid(OtherProvider).name()));
+            QCOMPARE(create.code(), InstanceErrorCode::TypeMismatch);
+            QCOMPARE(create.operation(), InstanceOperation::Create);
+            QVERIFY(create.request().type == typeid(Value));
+            QVERIFY(create.request().name.isEmpty());
+            QVERIFY_THROWS_EXCEPTION(std::logic_error, IoCDetail::Binding{other});
+            QCOMPARE(calls, 0);
+            QCOMPARE(IoC::Get<int>(), first.marker);
+        }
+        IoCDetail::Binding next(other);
+        QCOMPARE(errorOf([] { IoC::Get<int>(); }).code(), InstanceErrorCode::TypeMismatch);
+        QCOMPARE(OtherIoC::Get<int>(), second.marker);
+        QCOMPARE(calls, 2);
     }
     void expiredProviderAndConflict() {
         auto provider = std::make_shared<TestInstanceProvider>();
@@ -114,7 +150,7 @@ private slots:
         try { IoCDetail::Binding binding(provider); throw std::runtime_error("scope"); }
         catch (const std::runtime_error &) {}
         QCOMPARE(errorOf([] { IoC::Get<Value>(); }).code(), InstanceErrorCode::CreationFailed);
-        QVERIFY_THROWS_EXCEPTION(std::invalid_argument, IoCDetail::Binding(std::shared_ptr<IInstanceProvider>{}));
+        QVERIFY_THROWS_EXCEPTION(std::invalid_argument, IoCDetail::Binding(std::shared_ptr<TestInstanceProvider>{}));
     }
 };
 QTEST_GUILESS_MAIN(IoCTests)

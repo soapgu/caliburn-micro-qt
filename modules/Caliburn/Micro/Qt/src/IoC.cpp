@@ -1,54 +1,61 @@
-#include <CaliburnMicroQt/IoC.h>
-#include "IoCBinding.h"
+#include <CaliburnMicroQt/IoCBinding.h>
 #include <QCoreApplication>
 #include <QThread>
 
 namespace IoCDetail {
-struct BindingIdentity {};
-namespace {
-struct Context {
-    std::weak_ptr<IInstanceProvider> provider;
-    std::weak_ptr<BindingIdentity> identity;
+struct BindingIdentity {
+    explicit BindingIdentity(std::type_index type) : providerType(type) {}
+    const std::type_index providerType;
 };
-Context &context() { static Context value; return value; }
+
+namespace {
+// 所有 Provider 类型共用一个活动身份，Provider 失效也不会提前解除占用。
+std::weak_ptr<BindingIdentity> activeIdentity;
+
 bool applicationThread()
 {
     auto *app = QCoreApplication::instance();
     return app && QThread::currentThread() == app->thread();
 }
 }
-Binding::Binding(const std::shared_ptr<IInstanceProvider> &provider)
+
+Binding::Identity Binding::prepare(std::type_index type, bool hasProvider)
 {
     if (!applicationThread()) throw std::logic_error("IoC binding requires the application thread");
-    if (!provider) throw std::invalid_argument("IoC provider must not be null");
-    auto &state = context();
-    if (!state.identity.expired()) throw std::logic_error("An IoC provider is already bound");
-    m_identity = std::make_shared<BindingIdentity>();
-    state.provider = provider;
-    state.identity = m_identity;
+    if (!hasProvider) throw std::invalid_argument("IoC provider must not be null");
+    if (!activeIdentity.expired()) throw std::logic_error("An IoC provider is already bound");
+    return std::make_shared<BindingIdentity>(type);
 }
-Binding::~Binding()
+
+void Binding::publish(const Identity &identity) noexcept
 {
-    auto &state = context();
-    if (state.identity.lock() == m_identity) {
-        state.provider.reset();
-        state.identity.reset();
+    activeIdentity = identity;
+}
+
+Binding::~Binding() noexcept
+{
+    if (activeIdentity.lock() == m_identity) {
+        activeIdentity.reset();
+        m_clear(m_identity);
     }
 }
-std::shared_ptr<IInstanceProvider> currentProvider(const InstanceRequest &request, InstanceOperation operation)
+
+Binding::Identity Binding::currentIdentity(std::type_index type, const InstanceRequest &request,
+                                           InstanceOperation operation)
 {
-    // 错误线程不读取无锁的应用线程上下文。
+    // 错误线程不读取全局身份或模板静态存储。
     if (!applicationThread())
         throw InstanceError(InstanceErrorCode::CreationFailed, operation, request,
                             QStringLiteral("IoC 请求必须在应用线程执行"));
-    auto &state = context();
-    if (state.identity.expired())
+    auto identity = activeIdentity.lock();
+    if (!identity)
         throw InstanceError(InstanceErrorCode::CreationFailed, operation, request,
                             QStringLiteral("IoC 尚未绑定或已经解绑"));
-    auto provider = state.provider.lock();
-    if (!provider)
-        throw InstanceError(InstanceErrorCode::CreationFailed, operation, request,
-                            QStringLiteral("IoC Provider 已失效"));
-    return provider;
+    if (identity->providerType != type)
+        throw InstanceError(InstanceErrorCode::TypeMismatch, operation, request,
+                            QStringLiteral("IoC Provider 类型不匹配，请求 %1，当前绑定 %2")
+                                .arg(QString::fromUtf8(type.name()),
+                                     QString::fromUtf8(identity->providerType.name())));
+    return identity;
 }
-}
+} // namespace IoCDetail

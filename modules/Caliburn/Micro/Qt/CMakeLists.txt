@@ -10,9 +10,8 @@ qt_add_qml_module(CaliburnMicroQt
     SOURCES
         include/CaliburnMicroQt/IoC.h
         src/IoC.cpp
-        src/IoCBinding.h
+        include/CaliburnMicroQt/IoCBinding.h
         include/CaliburnMicroQt/InstanceProvider.h
-        include/CaliburnMicroQt/IInstanceProvider.h
         include/CaliburnMicroQt/InstanceError.h
         src/InstanceError.cpp
         include/CaliburnMicroQt/ProviderTraits.h
