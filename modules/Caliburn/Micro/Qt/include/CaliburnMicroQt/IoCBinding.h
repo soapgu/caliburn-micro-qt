@@ -1,72 +1,52 @@
 #pragma once
 
 #include <CaliburnMicroQt/InstanceError.h>
+#include <any>
 #include <memory>
+#include <typeindex>
 
 namespace IoCDetail {
-struct BindingIdentity;
 
-// 模板入口须对应用可见。仅供框架内部使用，凭据的生存期由启动器管理。
+// 启动器独占 Binding，活动指针借用其地址，绑定期间对象不可移动。
 class Binding final
 {
 public:
     template<class P>
     explicit Binding(const std::shared_ptr<P> &provider)
-        : m_identity(prepare(typeid(P), bool(provider))), m_clear(&clear<P>)
+        : m_provider(std::weak_ptr<P>(provider)), m_providerType(typeid(P))
     {
-        // 全部检查和分配都已完成。先写入强类型弱引用，最后发布全局身份。
-        slot<P>() = {provider, m_identity};
-        publish(m_identity);
+        if (!provider)
+            throw std::invalid_argument("IoC provider must not be null");
+        activate();
     }
 
     ~Binding() noexcept;
     Binding(const Binding &) = delete;
     Binding &operator=(const Binding &) = delete;
+    Binding(Binding &&) = delete;
+    Binding &operator=(Binding &&) = delete;
 
     template<class P>
-    static std::shared_ptr<P> current(const InstanceRequest &request, InstanceOperation operation)
+    static std::shared_ptr<P> current()
     {
-        const auto identity = currentIdentity(typeid(P), request, operation);
-        const auto &entry = slot<P>();
-        if (entry.identity.lock() != identity)
-            throw InstanceError(InstanceErrorCode::CreationFailed, operation, request,
-                                QStringLiteral("IoC 绑定身份不匹配"));
-        auto provider = entry.provider.lock();
+        const auto &binding = active();
+        const auto *weak = std::any_cast<std::weak_ptr<P>>(&binding.m_provider);
+        if (!weak)
+            throw InstanceError(InstanceErrorCode::ProviderTypeMismatch,
+                                std::string("IoC Provider 类型不匹配，请求 ") + typeid(P).name()
+                                    + "，当前绑定 " + binding.m_providerType.name());
+
+        auto provider = weak->lock();
         if (!provider)
-            throw InstanceError(InstanceErrorCode::CreationFailed, operation, request,
-                                QStringLiteral("IoC Provider 已失效"));
+            throw InstanceError(InstanceErrorCode::ProviderExpired, "IoC Provider 已失效");
         return provider;
     }
 
 private:
-    using Identity = std::shared_ptr<BindingIdentity>;
-    static Identity prepare(std::type_index type, bool hasProvider);
-    static void publish(const Identity &identity) noexcept;
-    static Identity currentIdentity(std::type_index type, const InstanceRequest &request,
-                                    InstanceOperation operation);
+    void activate();
+    static const Binding &active();
 
-    template<class P>
-    struct Slot {
-        std::weak_ptr<P> provider;
-        std::weak_ptr<BindingIdentity> identity;
-    };
-
-    template<class P>
-    static Slot<P> &slot() noexcept
-    {
-        static Slot<P> entry;
-        return entry;
-    }
-
-    template<class P>
-    static void clear(const Identity &identity) noexcept
-    {
-        auto &entry = slot<P>();
-        if (entry.identity.lock() == identity)
-            entry = {};
-    }
-
-    Identity m_identity;
-    void (*m_clear)(const Identity &) noexcept;
+    std::any m_provider;
+    std::type_index m_providerType; // 仅用于诊断，any 的类型是 weak_ptr<P>。
 };
 } // namespace IoCDetail

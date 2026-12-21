@@ -187,7 +187,7 @@ struct WindowOnlyProvider {
 static bool iocUnavailable()
 {
     try { (void)IoC::Get<int>(); }
-    catch (const InstanceError &error) { return error.code() == InstanceErrorCode::CreationFailed; }
+    catch (const InstanceError &error) { return error.code() == InstanceErrorCode::NotBound; }
     return false;
 }
 
@@ -370,7 +370,12 @@ private slots:
         QVERIFY(probe.resolved);
         QVERIFY(!probe.accepted);
         // 即使应用仍然持有 Provider，启动失败后的 IoC 也必须已解绑。
-        QVERIFY_THROWS_EXCEPTION(InstanceError, TypedIoC<WindowOnlyProvider>::Get<IWindowManager>());
+        try {
+            TypedIoC<WindowOnlyProvider>::Get<IWindowManager>();
+            QFAIL("启动失败后应解除绑定");
+        } catch (const InstanceError &error) {
+            QCOMPARE(error.code(), InstanceErrorCode::NotBound);
+        }
     }
 
     void bindingConflict() {

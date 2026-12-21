@@ -11,8 +11,7 @@ public:
     template<class T> static std::shared_ptr<T> Get()
     {
         if constexpr (IoCDetail::canResolve<Provider, T>) {
-            return IoCDetail::Binding::current<Provider>(
-                {typeid(T), {}}, InstanceOperation::Resolve)->template resolve<T>();
+            return IoCDetail::Binding::current<Provider>()->template resolve<T>();
         } else {
             static_assert(IoCDetail::canResolve<Provider, T>,
                           "Get<T>() 要求 Provider 提供返回 std::shared_ptr<T> 的 resolve<T>()");
@@ -22,8 +21,7 @@ public:
     template<class T> static std::unique_ptr<T> Create()
     {
         if constexpr (IoCDetail::canCreate<Provider, T>) {
-            return IoCDetail::Binding::current<Provider>(
-                {typeid(T), {}}, InstanceOperation::Create)->template create<T>();
+            return IoCDetail::Binding::current<Provider>()->template create<T>();
         } else {
             static_assert(IoCDetail::canCreate<Provider, T>,
                           "Create<T>() 要求 Provider 提供返回 std::unique_ptr<T> 的 create<T>()");

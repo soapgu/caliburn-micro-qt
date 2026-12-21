@@ -8,6 +8,8 @@ std::shared_ptr<int> resolveMarkerFromOtherUnit();
 
 namespace {
 using IoC = TypedIoC<TestInstanceProvider>;
+static_assert(!std::is_copy_constructible_v<IoCDetail::Binding>);
+static_assert(!std::is_move_constructible_v<IoCDetail::Binding>);
 struct Value { int number = 7; };
 
 // 只声明签名，确保检查按请求独立进行，不要求 Provider 继承框架接口。
@@ -44,13 +46,11 @@ class IoCTests : public QObject
 {
     Q_OBJECT
 private slots:
-    void unavailableAndMetadata() {
+    void unboundRequests() {
         const auto error = errorOf([] { IoC::Create<Value>(); });
-        QCOMPARE(error.code(), InstanceErrorCode::CreationFailed);
-        QCOMPARE(error.operation(), InstanceOperation::Create);
-        QVERIFY(error.request().type == typeid(Value));
-        QVERIFY(error.request().name.isEmpty());
-        QCOMPARE(errorOf([] { IoC::Get<Value>(); }).operation(), InstanceOperation::Resolve);
+        QCOMPARE(error.code(), InstanceErrorCode::NotBound);
+        QVERIFY(*error.what());
+        QCOMPARE(errorOf([] { IoC::Get<Value>(); }).code(), InstanceErrorCode::NotBound);
     }
     void forwardingAndUnbinding() {
         TestInjector injector;
@@ -80,8 +80,8 @@ private slots:
             QVERIFY(IoC::Create<Value>());
         }
         QCOMPARE(retained, value);
-        QCOMPARE(errorOf(resolveMarkerFromOtherUnit).code(), InstanceErrorCode::CreationFailed);
-        QCOMPARE(errorOf([] { IoC::Get<int>(); }).code(), InstanceErrorCode::CreationFailed);
+        QCOMPARE(errorOf(resolveMarkerFromOtherUnit).code(), InstanceErrorCode::NotBound);
+        QCOMPARE(errorOf([] { IoC::Get<int>(); }).code(), InstanceErrorCode::NotBound);
     }
     void providerTypeIsolation() {
         using OtherProvider = InstanceProvider<TestInjector>;
@@ -96,22 +96,16 @@ private slots:
             // 即使另一类型是已安装类型的基类，也必须拒绝，不能调用后端。
             const auto get = errorOf([] { OtherIoC::Get<int>(); });
             const auto create = errorOf([] { OtherIoC::Create<Value>(); });
-            QCOMPARE(get.code(), InstanceErrorCode::TypeMismatch);
-            QCOMPARE(get.operation(), InstanceOperation::Resolve);
-            QVERIFY(get.request().type == typeid(int));
-            QVERIFY(get.request().name.isEmpty());
+            QCOMPARE(get.code(), InstanceErrorCode::ProviderTypeMismatch);
             QVERIFY(QByteArray(get.what()).contains(typeid(TestInstanceProvider).name()));
             QVERIFY(QByteArray(get.what()).contains(typeid(OtherProvider).name()));
-            QCOMPARE(create.code(), InstanceErrorCode::TypeMismatch);
-            QCOMPARE(create.operation(), InstanceOperation::Create);
-            QVERIFY(create.request().type == typeid(Value));
-            QVERIFY(create.request().name.isEmpty());
+            QCOMPARE(create.code(), InstanceErrorCode::ProviderTypeMismatch);
             QVERIFY_THROWS_EXCEPTION(std::logic_error, IoCDetail::Binding{other});
             QCOMPARE(calls, 0);
             QCOMPARE(IoC::Get<int>(), first.marker);
         }
         IoCDetail::Binding next(other);
-        QCOMPARE(errorOf([] { IoC::Get<int>(); }).code(), InstanceErrorCode::TypeMismatch);
+        QCOMPARE(errorOf([] { IoC::Get<int>(); }).code(), InstanceErrorCode::ProviderTypeMismatch);
         QCOMPARE(OtherIoC::Get<int>(), second.marker);
         QCOMPARE(calls, 2);
     }
@@ -123,7 +117,8 @@ private slots:
             QVERIFY_THROWS_EXCEPTION(std::logic_error, IoCDetail::Binding{provider});
             QVERIFY_THROWS_EXCEPTION(std::logic_error, IoCDetail::Binding{other});
             provider.reset();
-            QCOMPARE(errorOf([] { IoC::Get<Value>(); }).code(), InstanceErrorCode::CreationFailed);
+            QCOMPARE(errorOf([] { IoC::Get<Value>(); }).code(), InstanceErrorCode::ProviderExpired);
+            QCOMPARE(errorOf([] { IoC::Create<Value>(); }).code(), InstanceErrorCode::ProviderExpired);
             QVERIFY_THROWS_EXCEPTION(std::logic_error, IoCDetail::Binding{other});
         }
         IoCDetail::Binding next(other);
@@ -135,8 +130,8 @@ private slots:
         {
             IoCDetail::Binding binding(provider);
             std::thread worker([&] {
-                rejectedGet = errorOf([] { IoC::Get<Value>(); }).code() == InstanceErrorCode::CreationFailed;
-                rejectedCreate = errorOf([] { IoC::Create<Value>(); }).code() == InstanceErrorCode::CreationFailed;
+                rejectedGet = errorOf([] { IoC::Get<Value>(); }).code() == InstanceErrorCode::WrongThread;
+                rejectedCreate = errorOf([] { IoC::Create<Value>(); }).code() == InstanceErrorCode::WrongThread;
             });
             worker.join();
             QVERIFY(rejectedGet && rejectedCreate);
@@ -149,7 +144,7 @@ private slots:
         QVERIFY(rejectedBinding);
         try { IoCDetail::Binding binding(provider); throw std::runtime_error("scope"); }
         catch (const std::runtime_error &) {}
-        QCOMPARE(errorOf([] { IoC::Get<Value>(); }).code(), InstanceErrorCode::CreationFailed);
+        QCOMPARE(errorOf([] { IoC::Get<Value>(); }).code(), InstanceErrorCode::NotBound);
         QVERIFY_THROWS_EXCEPTION(std::invalid_argument, IoCDetail::Binding(std::shared_ptr<TestInstanceProvider>{}));
     }
 };
