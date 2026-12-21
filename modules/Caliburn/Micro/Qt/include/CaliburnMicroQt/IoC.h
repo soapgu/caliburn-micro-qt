@@ -1,5 +1,7 @@
 #pragma once
 #include <CaliburnMicroQt/IInstanceProvider.h>
+#include <CaliburnMicroQt/InstanceError.h>
+#include <CaliburnMicroQt/ProviderTraits.h>
 
 namespace IoCDetail {
 // 实现侧检查应用线程和活动绑定，返回本次调用期间的强引用。
@@ -14,13 +16,23 @@ class TypedIoC
 public:
     template<class T> static std::shared_ptr<T> Get()
     {
-        return std::static_pointer_cast<Provider>(IoCDetail::currentProvider(
-            {typeid(T), {}}, InstanceOperation::Resolve))->template resolve<T>();
+        if constexpr (IoCDetail::canResolve<Provider, T>) {
+            return std::static_pointer_cast<Provider>(IoCDetail::currentProvider(
+                {typeid(T), {}}, InstanceOperation::Resolve))->template resolve<T>();
+        } else {
+            static_assert(IoCDetail::canResolve<Provider, T>,
+                          "Get<T>() 要求 Provider 提供返回 std::shared_ptr<T> 的 resolve<T>()");
+        }
     }
 
     template<class T> static std::unique_ptr<T> Create()
     {
-        return std::static_pointer_cast<Provider>(IoCDetail::currentProvider(
-            {typeid(T), {}}, InstanceOperation::Create))->template create<T>();
+        if constexpr (IoCDetail::canCreate<Provider, T>) {
+            return std::static_pointer_cast<Provider>(IoCDetail::currentProvider(
+                {typeid(T), {}}, InstanceOperation::Create))->template create<T>();
+        } else {
+            static_assert(IoCDetail::canCreate<Provider, T>,
+                          "Create<T>() 要求 Provider 提供返回 std::unique_ptr<T> 的 create<T>()");
+        }
     }
 };

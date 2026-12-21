@@ -1,4 +1,4 @@
-#include <CaliburnMicroQt/IInstanceProvider.h>
+#include <CaliburnMicroQt/InstanceError.h>
 #include <QStringList>
 #include <utility>
 

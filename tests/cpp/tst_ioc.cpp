@@ -7,6 +7,31 @@
 namespace {
 using IoC = TypedIoC<TestInstanceProvider>;
 struct Value { int number = 7; };
+
+// 只声明签名，确保检查按请求独立进行，不要求 Provider 继承框架接口。
+struct WindowOnly
+{
+    template<class T>
+    std::enable_if_t<std::is_same_v<T, IWindowManager>, std::shared_ptr<T>> resolve();
+};
+struct CreateOnly
+{
+    template<class T> std::unique_ptr<T> create();
+};
+struct WrongOwnership
+{
+    template<class T> std::unique_ptr<T> resolve();
+    template<class T> std::shared_ptr<T> create();
+};
+
+static_assert(IoCDetail::canResolve<WindowOnly, IWindowManager>);
+static_assert(!IoCDetail::canResolve<WindowOnly, Value>);
+static_assert(!IoCDetail::canCreate<WindowOnly, Value>);
+static_assert(IoCDetail::canCreate<CreateOnly, Value>);
+static_assert(!IoCDetail::canResolve<CreateOnly, Value>);
+static_assert(!IoCDetail::canResolve<WrongOwnership, Value>);
+static_assert(!IoCDetail::canCreate<WrongOwnership, Value>);
+
 template<class Action> InstanceError errorOf(Action action)
 {
     try { action(); } catch (const InstanceError &error) { return error; }

@@ -13,7 +13,9 @@ qt_add_qml_module(CaliburnMicroQt
         src/IoCBinding.h
         include/CaliburnMicroQt/InstanceProvider.h
         include/CaliburnMicroQt/IInstanceProvider.h
-        src/InstanceProvider.cpp
+        include/CaliburnMicroQt/InstanceError.h
+        src/InstanceError.cpp
+        include/CaliburnMicroQt/ProviderTraits.h
         src/FrameworkLog.h
         src/FrameworkLog.cpp
         include/CaliburnMicroQt/BootstrapperBase.h
