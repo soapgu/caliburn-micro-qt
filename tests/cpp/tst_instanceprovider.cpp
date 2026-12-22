@@ -15,7 +15,7 @@ class InstanceProviderTests : public QObject
 {
     Q_OBJECT
 private slots:
-    void sharedIdentityAndFixedContract() {
+    void sharedIdentityAndWindowResolution() {
         TestInjector injector;
         injector.windows = std::make_shared<WindowManager>();
         const auto marker = injector.marker;
@@ -23,9 +23,9 @@ private slots:
         auto provider = std::make_shared<TestInstanceProvider>(std::move(injector));
         QCOMPARE(provider->resolve<int>(), marker);
         QCOMPARE(provider->resolve<int>(), provider->resolve<int>());
-        std::shared_ptr<IInstanceProvider> contract = provider;
-        QCOMPARE(contract->windowManager(), windows);
-        QCOMPARE(provider->resolve<IWindowManager>(), windows);
+        const auto resolved = provider->resolve<IWindowManager>();
+        QCOMPARE(resolved, windows);
+        QVERIFY(!resolved.owner_before(windows) && !windows.owner_before(resolved));
     }
     void arbitraryTypesAndOwnership() {
         std::unique_ptr<Counted> retained;

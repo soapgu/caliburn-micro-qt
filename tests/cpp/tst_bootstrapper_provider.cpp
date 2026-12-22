@@ -19,7 +19,6 @@
 Q_IMPORT_QML_PLUGIN(CaliburnMicroQtPlugin)
 
 class BootstrapProvider;
-using IoC = TypedIoC<BootstrapProvider>;
 static bool iocUnavailable();
 
 struct Observations {
@@ -33,7 +32,7 @@ struct Observations {
     int resolves = 0, creates = 0, factories = 0, exits = 0, iocProbes = 0;
     std::shared_ptr<int> marker = std::make_shared<int>(42);
     bool unboundDuringConfigure = false, boundDuringResolve = false, boundAtRootDestruction = false;
-    bool boundAtFactoryDestruction = false;
+    bool boundAtFactoryDestruction = false, boundAtExit = false;
     int rootsDestroyed = 0, prepares = 0, releases = 0, subscriptions = 0, notifications = 0;
     int rootsCreated = 0, activations = 0, closeAttempts = 0, closeHooks = 0;
     bool noAssociationAtRootDestruction = false, noViewAtRootDestruction = false, viewObserved = false;
@@ -47,10 +46,13 @@ struct Observations {
     bool startup = false, loop = false, typed = false, sameService = false, aliveAtExit = false;
     QPointer<QObject> root;
     QPointer<QQuickWindow> view;
-    std::weak_ptr<IInstanceProvider> provider;
+    std::weak_ptr<BootstrapProvider> provider;
     std::weak_ptr<IWindowManager> windows;
     std::shared_ptr<IWindowManager> retained;
 };
+
+static std::shared_ptr<BootstrapProvider> makeBootstrapProvider(Observations &state, TestInjector injector);
+struct IoCAdapter : ApplicationIoC<makeBootstrapProvider> {};
 
 class ProviderRoot : public ScreenViewModel
 {
@@ -150,24 +152,57 @@ class BootstrapProvider : public TestInstanceProvider
 public:
     BootstrapProvider(Observations &state, TestInjector injector)
         : TestInstanceProvider(std::move(injector)), state(state) {}
-    ~BootstrapProvider() override { state.order << "provider.destroy"; }
+    ~BootstrapProvider() { state.order << "provider.destroy"; }
 
     std::shared_ptr<IWindowManager> windows;
-    std::shared_ptr<IWindowManager> windowManager() override {
-        ++state.resolves;
-        state.order << "resolve";
-        state.boundDuringResolve = IoC::Get<int>() == state.marker;
-        if (state.scenario == "serviceThrows") throw std::runtime_error("窗口服务解析异常");
-        return windows;
+    template<class T> std::shared_ptr<T> resolve() {
+        if constexpr (std::is_same_v<T, IWindowManager>) {
+            ++state.resolves;
+            state.order << "resolve";
+            state.boundDuringResolve = IoC::Get<int>() == state.marker;
+            if (state.scenario == "serviceThrows") throw std::runtime_error("窗口服务解析异常");
+            return windows;
+        } else {
+            return TestInstanceProvider::resolve<T>();
+        }
+    }
+    template<class T> std::unique_ptr<T> create() {
+        static_assert(std::is_same_v<T, ProviderRoot>);
+        ++state.creates;
+        state.order << "create";
+        return std::make_unique<T>(state);
     }
 private:
     Observations &state;
 };
 
+static std::shared_ptr<BootstrapProvider> makeBootstrapProvider(Observations &state, TestInjector injector)
+{
+    auto provider = std::make_shared<BootstrapProvider>(state, std::move(injector));
+    state.provider = provider;
+    return provider;
+}
+
+static auto countedFactory(int &calls, std::unique_ptr<TestInjector> injector)
+{
+    ++calls;
+    return injector ? makeInstanceProvider(std::move(*injector)) : nullptr;
+}
+
+// 仅提供窗口解析，无基类、无 create<T>()。
+struct WindowOnlyProvider {
+    std::function<void()> onResolve;
+    template<class T>
+    std::enable_if_t<std::is_same_v<T, IWindowManager>, std::shared_ptr<T>> resolve() {
+        onResolve();
+        return {};
+    }
+};
+
 static bool iocUnavailable()
 {
     try { (void)IoC::Get<int>(); }
-    catch (const InstanceError &error) { return error.code() == InstanceErrorCode::CreationFailed; }
+    catch (const InstanceError &error) { return error.code() == InstanceErrorCode::NotBound; }
     return false;
 }
 
@@ -177,18 +212,23 @@ public:
     ProviderBootstrapper(QGuiApplication &app, Observations &state) : BootstrapperBase(app), state(state) {}
     using BootstrapperBase::windowManager;
     std::function<void()> beforeStartup;
-    bool install(std::shared_ptr<IInstanceProvider> provider) { return setInstanceProvider(std::move(provider)); }
+    template<class P>
+    bool install(std::shared_ptr<P> provider) { return setInstanceProvider(std::move(provider)); }
 protected:
     bool configure() override {
         state.order << "configure.begin";
         state.unboundDuringConfigure = iocUnavailable();
         TestInjector injector;
         injector.marker = state.marker;
-        // 窗口服务在配置阶段准备，固定契约只在配置成功后读取。
-        auto provider = std::make_shared<BootstrapProvider>(state, injector);
-        state.provider = provider;
-        if (state.scenario == "nullSet") return install({});
-        if (!install(provider)) return false;
+        // 仅在配置成功并发布绑定后解析窗口服务。
+        if (state.scenario == "nullSet") return install(std::shared_ptr<BootstrapProvider>{});
+        if (state.scenario == "applicationIoC") {
+            if (!IoC::Configure(*this, state, std::move(injector))) return false;
+        } else if (!install(makeBootstrapProvider(state, std::move(injector)))) {
+            return false;
+        }
+        auto provider = state.provider.lock();
+        if (!provider) return false;
         if (state.scenario == "repeatSet") return install(provider);
         if (state.scenario == "configureFailure") return false;
         if (state.scenario == "configureThrows") throw std::runtime_error("配置异常");
@@ -205,7 +245,23 @@ protected:
         if (state.scenario.startsWith("retained")) state.retained = windows;
         // 配置阶段准备测试服务，此时全局 Provider 尚未发布。
         provider->windows = state.scenario == "serviceMissing" ? nullptr : windows;
-        if (state.scenario != "rootMissing" && !state.scenario.startsWith("legacy")) {
+        if (state.scenario == "directFactory") {
+            if (!registerRootFactory<ProviderRoot>([this, provider] {
+                state.factorySameService = windowManager() == provider->windows;
+                return provider->create<ProviderRoot>();
+            })) return false;
+        } else if (state.scenario == "applicationIoC") {
+            if (!registerRootFactory<ProviderRoot>([this] {
+                state.factorySameService = windowManager() == state.windows.lock()
+                                        && IoC::Get<int>() == state.marker;
+                return IoC::Create<ProviderRoot>();
+            })) return false;
+        } else if (state.scenario == "iocFactory") {
+            if (!registerRootFactory<ProviderRoot>([this] {
+                state.factorySameService = windowManager() == state.windows.lock();
+                return IoC::Create<ProviderRoot>();
+            })) return false;
+        } else if (state.scenario != "rootMissing" && !state.scenario.startsWith("legacy")) {
             if (!registerRootFactory<ProviderRoot>([this] {
                 state.factorySameService = windowManager() == state.windows.lock();
                 ++state.creates;
@@ -278,6 +334,7 @@ protected:
     }
     void onExit() override {
         ++state.exits;
+        if (state.resolves) state.boundAtExit = IoC::Get<int>() == state.marker;
         if (state.startup) QVERIFY(windowManager() == state.windows.lock());
         state.order << "exit";
         state.aliveAtExit = state.scenario != "rootThread" && state.root && state.view;
@@ -316,21 +373,39 @@ private slots:
         QCOMPARE(idle.exits, 0);
     }
 
-    void registrationMustEndWithConfigure()
+    void factoryRegistration()
     {
-        struct TestProvider final : IInstanceProvider {
-            std::function<void()> onResolve;
-            std::shared_ptr<IWindowManager> windowManager() override {
-                onResolve();
-                return {};
+        struct Probe final : BootstrapperBase {
+            using BootstrapperBase::BootstrapperBase;
+            using CountedIoC = ApplicationIoC<countedFactory>;
+            int calls = 0;
+            bool rejectedNull = false, installed = false, rejectedDuplicate = false;
+            bool install() { return configureIoC<CountedIoC>(calls, std::make_unique<TestInjector>()); }
+            bool configure() override {
+                rejectedNull = !configureIoC<CountedIoC>(calls, nullptr);
+                installed = install();
+                rejectedDuplicate = !install();
+                return false; // 主动中止配置，验证未发布绑定。
             }
         };
+        Probe probe(*qobject_cast<QGuiApplication *>(qApp));
+        QVERIFY(!probe.install());
+        QCOMPARE(probe.calls, 0);
+        QCOMPARE(probe.run(), 1);
+        QVERIFY(probe.rejectedNull && probe.installed && probe.rejectedDuplicate);
+        QVERIFY(!probe.install());
+        QCOMPARE(probe.calls, 2);
+        QVERIFY(iocUnavailable());
+    }
+
+    void registrationMustEndWithConfigure()
+    {
         struct Probe final : BootstrapperBase {
             using BootstrapperBase::BootstrapperBase;
             bool accepted = false;
             bool resolved = false;
+            std::shared_ptr<WindowOnlyProvider> provider = std::make_shared<WindowOnlyProvider>();
             bool configure() override {
-                auto provider = std::make_shared<TestProvider>();
                 provider->onResolve = [this] {
                     resolved = true;
                     accepted = registerRootFactory<QObject>([] {
@@ -344,6 +419,13 @@ private slots:
         QCOMPARE(probe.run(), 1); // 此处刻意返回空服务，避免进入事件循环。
         QVERIFY(probe.resolved);
         QVERIFY(!probe.accepted);
+        // 即使应用仍然持有 Provider，启动失败后的 IoC 也必须已解绑。
+        try {
+            TypedIoC<WindowOnlyProvider>::Get<IWindowManager>();
+            QFAIL("启动失败后应解除绑定");
+        } catch (const InstanceError &error) {
+            QCOMPARE(error.code(), InstanceErrorCode::NotBound);
+        }
     }
 
     void bindingConflict() {
@@ -388,7 +470,8 @@ private slots:
     void startup_data() {
         QTest::addColumn<QString>("scenario");
         QTest::addColumn<bool>("quitPolicy");
-        for (const char *name : {"success", "normalClose", "dialogIdentity", "legacy", "legacyNull", "legacyThrows",
+        for (const char *name : {"success", "normalClose", "dialogIdentity", "directFactory", "iocFactory", "applicationIoC",
+                "legacy", "legacyNull", "legacyThrows",
                 "nullSet", "repeatSet", "configureFailure", "configureThrows", "serviceMissing", "serviceThrows", "missingLifecycle",
                 "serviceParent", "serviceThread", "subscriptionFailure", "subscriptionThrows", "rootMissing", "rootThrows",
                 "rootNull", "rootParent", "rootThread", "showFailure",
@@ -402,7 +485,8 @@ private slots:
     }
     void startup() {
         QFETCH(QString, scenario);
-        const QStringList successes{"success", "normalClose", "dialogIdentity", "legacy", "retained", "sequential"};
+        const QStringList successes{"success", "normalClose", "dialogIdentity", "directFactory", "iocFactory", "applicationIoC",
+                                    "legacy", "retained", "sequential"};
         auto *app = qobject_cast<QGuiApplication *>(qApp);
         QFETCH(bool, quitPolicy);
         const bool originalPolicy = app->quitOnLastWindowClosed();
@@ -439,6 +523,7 @@ private slots:
             QCOMPARE(state.resolves, rejectedSetting ? 0 : 1);
             if (state.resolves) {
                 QVERIFY(state.boundDuringResolve);
+                QVERIFY(state.boundAtExit);
                 QVERIFY(state.order.indexOf("configure.end") < state.order.indexOf("resolve"));
             }
             const QStringList rejectedService{"serviceMissing", "serviceThrows", "missingLifecycle", "serviceParent",

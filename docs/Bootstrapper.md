@@ -1,12 +1,12 @@
 # Bootstrapper 与应用启动
 
-> Bootstrapper 负责创建并转交根模型。默认窗口服务由各自的 `ManagedWindow` 独占主窗和辅助窗模型。已安装 Provider 时，IoC 绑定持续到窗口和工厂释放完毕。详见[框架 IoC 设计](A1框架IoC设计.md)和[普通窗口所有权迁移](下游接入.md#普通窗口所有权迁移)。
+> Bootstrapper 负责创建并转交根模型。默认窗口服务由各自的 `ManagedWindow` 独占主窗和辅助窗模型。已安装 Provider 时，IoC 绑定持续到窗口和工厂释放完毕。详见 [IoC 重构设计](计划/v1.5.0%20IoC%20重构设计.md)和[普通窗口所有权迁移](下游接入.md#普通窗口所有权迁移)。 参见 [v1.5.0 联调验收记录](验收/v1.5.0-IoC验收记录.md)。
 
 框架提供纯 C++ 的 `BootstrapperBase`，应用派生 `AppBootstrapper`。它不向 QML 注册类型，不依赖 Boost.Ext.DI，不创建 QGuiApplication。应用先创建 QGuiApplication，再创建 Bootstrapper，在主线程调用一次 `run()`；应用对象必须比 Bootstrapper 活得更久。
 
 ## 命名约定与迁移
 
-`BootstrapperBase` 的所有普通成员方法采用 Qt 风格 camelCase，与 Caliburn.Micro 保持概念对应；不要求与 C# 原版的方法拼写一致。类名继续使用 PascalCase。A1 规划的独立全局门面 `TypedIoC<Provider>::Get/Create` 使用本次确认的 CM 风格拼写，不改 Bootstrapper 或 Provider 的方法名称。
+`BootstrapperBase` 的普通成员方法采用 Qt 风格 camelCase，类名使用 PascalCase。全局入口 `IoC::Configure`、`IoC::Get` 和 `IoC::Create` 沿用 Caliburn.Micro 的命名风格。
 
 本次改名属于破坏性接口变更，旧名称已移除，不提供兼容别名。使用方需同步修改调用点及派生类的 `override` 声明、定义，然后重新编译框架和应用；方法签名、访问级别和生命周期行为保持不变。
 
@@ -40,7 +40,7 @@ int main(int argc, char *argv[])
 | `bool configure()` | 应用设置样式、登记业务 View 映射和根工厂；返回 false 则停止启动，不自动冻结注册表。成功后由 Bootstrapper 显式冻结，再进入 onStartup。 |
 | `void onStartup()` | 默认空实现的虚方法；在 configure 成功并冻结映射后调用。应用显示根窗口，显示失败、重复显示或未显示均判定启动失败。 |
 | `void onExit()` | 默认空实现的虚方法。正常退出在 aboutToQuit 中、根关闭之后调用；失败清理补调。最多调用一次，成功展示后的根 VM 与 View 在钩子中仍存活；展示失败的部分窗口资源已经回收，须兼容部分初始化。 |
-| `bool setInstanceProvider(std::shared_ptr<IInstanceProvider> provider)` | 仅 configure 阶段设置一次，拒绝空指针；登记不解析，配置成功后解析窗口服务。 |
+| `bool setInstanceProvider(std::shared_ptr<P> provider)` | 仅在 `configure()` 阶段登记一次，拒绝空指针。配置成功后解析窗口服务。 |
 | `bool registerRootFactory<T>(std::function<std::unique_ptr<T>()> factory)` | 只允许在 configure 中登记，每个类型只能登记一次；拒绝空工厂，登记时不创建对象。无参工厂返回 unique_ptr<T>。 |
 | `std::shared_ptr<IWindowManager> windowManager() const noexcept` | 受保护的只读访问方法，按值返回当前共享服务。重复读取不会创建服务或再次解析 Provider。 |
 | `bool displayRootViewFor<T>(RootViewOptions options = {}, const std::optional<QString>& context = std::nullopt)` | 只允许在 onStartup 中调用；每个 Bootstrapper 只允许一次显示尝试，T 必须继承 QObject。context 独立选择根 View；RootViewOptions.window 只传递展示配置，根角色固定为 Primary。 |
@@ -61,7 +61,7 @@ int main(int argc, char *argv[])
 
 ## 可选实例提供器
 
-应用可在 configure 中安装自己的 Provider。非模板 IInstanceProvider 只要求 windowManager()；通用 InstanceProvider<Injector> 通过模板方法直接创建对象，框架不依赖具体 DI 库。
+应用可在 `configure()` 中通过 `IoC::Configure(*this, ...)` 创建并登记 Provider，也可以直接登记已有的具体对象。Provider 需要提供返回 `std::shared_ptr<IWindowManager>` 的 `resolve<IWindowManager>()`。以下示例直接捕获具体对象。
 
 ```cpp
 bool AppBootstrapper::configure()
@@ -182,8 +182,8 @@ Screen.tryClose 优先委托逻辑 Parent IConductor，否则直接关闭弱关�
 
 ## 全局 IoC 入口
 
-应用包含具体 Provider 与 `CaliburnMicroQt/IoC.h`，在自己的命名空间声明 `using IoC = TypedIoC<ApplicationInstanceProvider>`，即可使用 `IoC::Get<T>()` 获取 shared_ptr、`IoC::Create<T>()` 创建默认 unique_ptr。别名类型必须与安装的 Provider 一致，门面静态转换后直接转发模板调用，不校验请求或返回值，不包装构造异常。不提供名称或集合接口，也不向 QML 暴露容器。
+应用在全局命名空间定义 `struct IoCAdapter : ApplicationIoC<app::makeProvider> {};`，启动器和业务代码都包含这份装配头文件。启动器在 `configure()` 中调用 `IoC::Configure(*this, ...)`，检查返回值并登记根工厂。配置成功后，根工厂和业务代码通过 `IoC::Get<T>()` 获取共享实例，或通过 `IoC::Create<T>()` 创建独占实例。详见 [IoC 与应用装配](IoC与应用装配.md)。
 
-请求必须在应用线程执行；未绑定、已解绑或弱 Provider 失效使用 CreationFailed 报告，原 Provider 错误继续传播。解绑后即使应用另持 Provider 也不能通过全局入口继续解析。没有公开绑定 setter；绑定凭据只在框架内部管理，异常清理和析构兜底不会清除其他上下文。未配置 Provider 的旧应用不自动发布全局容器。
+全局访问仅限应用线程。线程错误、尚未绑定或已解绑、Provider 类型不匹配、弱引用失效分别对应 `WrongThread`、`NotBound`、`ProviderTypeMismatch` 和 `ProviderExpired`。后端构造异常原样传播。框架负责绑定和解绑，未安装 Provider 的应用不发布全局绑定。
 
-没有新增 onWindowsReleased 或其他退出节点，不要求应用改变辅助 VM 的原有释放方式。当前验证见 [A1框架IoC验收记录](验收/A1框架IoC验收记录.md)。
+退出仍沿用已有的窗口、模型和工厂清理顺序。

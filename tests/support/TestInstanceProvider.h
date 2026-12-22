@@ -1,7 +1,10 @@
 #pragma once
 #include <CaliburnMicroQt/InstanceProvider.h>
+#include <CaliburnMicroQt/IoC.h>
 #include <functional>
 #include <type_traits>
+
+class IWindowManager;
 
 // 测试用强类型后端，固定依赖之外的类型直接默认构造，不维护运行时类型表。
 struct TestInjector
@@ -21,6 +24,13 @@ struct TestInjector
             return Pointer(new typename Pointer::element_type());
     }
 };
+
+inline auto makeTestProvider()
+{
+    return makeInstanceProvider(TestInjector{});
+}
+
+using TestAppIoC = ApplicationIoC<makeTestProvider>;
 
 class TestInstanceProvider : public InstanceProvider<TestInjector>
 {

@@ -2,7 +2,9 @@
 
 #include <QObject>
 #include <CaliburnMicroQt/WindowOptions.h>
-#include <CaliburnMicroQt/IInstanceProvider.h>
+#include <CaliburnMicroQt/IoC.h>
+#include <CaliburnMicroQt/IoCBinding.h>
+#include <CaliburnMicroQt/ProviderTraits.h>
 #include <QHash>
 #include <CaliburnMicroQt/IWindowManager.h>
 #include <QPointer>
@@ -14,7 +16,6 @@
 
 class QGuiApplication;
 class IWindowManagerLifecycle;
-namespace IoCDetail { class Binding; }
 
 // 根窗口角色固定为 Primary，其余设置委托窗口服务。
 struct RootViewOptions { WindowOptions window; };
@@ -23,6 +24,8 @@ struct RootViewOptions { WindowOptions window; };
 // 运行单个根窗口；应用在 configure 中提供映射和对象工厂。
 class BootstrapperBase : public QObject
 {
+    friend class IoC;
+
 public:
     explicit BootstrapperBase(QGuiApplication &app);
     ~BootstrapperBase() override;
@@ -36,8 +39,30 @@ protected:
     // 启动中途失败也会调用，须允许应用资源尚未创建。
     virtual void onExit() {}
 
+    // 先检查登记时机，避免无效调用触发应用工厂的副作用。
+    template<class AppIoC, class... Args>
+    [[nodiscard]] bool configureIoC(Args&&... args)
+    {
+        if (!canRegisterProvider()) return false;
+        return setInstanceProvider(AppIoC::makeProvider(std::forward<Args>(args)...));
+    }
+
     // 仅配置阶段设置一次；登记不解析，引用保留至退出清理结束。
-    [[nodiscard]] bool setInstanceProvider(std::shared_ptr<IInstanceProvider> provider);
+    template<class P>
+    [[nodiscard]] bool setInstanceProvider(std::shared_ptr<P> provider)
+    {
+        if constexpr (IoCDetail::canResolve<P, IWindowManager>) {
+            if (!provider)
+                return fail(QStringLiteral("Instance provider must not be null"));
+            return registerProvider({
+                [provider] { return std::make_unique<IoCDetail::Binding>(provider); },
+                [provider] { return provider->template resolve<IWindowManager>(); }
+            });
+        } else {
+            static_assert(IoCDetail::canResolve<P, IWindowManager>,
+                          "setInstanceProvider 要求 resolve<IWindowManager>() 返回 std::shared_ptr<IWindowManager>");
+        }
+    }
 
     // 只读取当前服务。configure() 期间尚未解析，run() 返回后已释放。
     [[nodiscard]] std::shared_ptr<IWindowManager> windowManager() const noexcept
@@ -85,6 +110,13 @@ private:
     enum class DisplayState { NotRequested, Showing, Shown, Failed };
     using RootFactory = std::function<bool(const WindowOptions &, const std::optional<QString> &)>;
 
+    struct ProviderRegistration {
+        std::function<std::unique_ptr<IoCDetail::Binding>()> bind;
+        std::function<std::shared_ptr<IWindowManager>()> resolveWindowManager;
+    };
+
+    bool canRegisterProvider() const;
+    bool registerProvider(ProviderRegistration registration);
     bool initialize();
     bool selectWindowService(std::shared_ptr<IWindowManager> service);
     bool displayRootView(const QMetaObject *type, RootViewOptions options,
@@ -100,9 +132,15 @@ private:
     DisplayState m_display = DisplayState::NotRequested;
     std::shared_ptr<IWindowManager> m_windowManager;
     IWindowManagerLifecycle *m_windowLifecycle = nullptr; // 借用同一服务的能力。
-    std::shared_ptr<IInstanceProvider> m_instanceProvider;
+    std::optional<ProviderRegistration> m_instanceProvider;
     std::unique_ptr<IoCDetail::Binding> m_iocBinding;
     QMetaObject::Connection m_windowClosedConnection;
     QMetaObject::Connection m_windowCleanupConnection;
     bool m_cleanupFailed = false;
 };
+
+template<class... Args>
+bool IoC::Configure(BootstrapperBase &bootstrapper, Args&&... args)
+{
+    return bootstrapper.configureIoC<IoCAdapter>(std::forward<Args>(args)...);
+}

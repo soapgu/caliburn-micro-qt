@@ -1,5 +1,4 @@
 #include "FrameworkLog.h"
-#include "IoCBinding.h"
 #include <CaliburnMicroQt/BootstrapperBase.h>
 #include <CaliburnMicroQt/ViewLocator.h>
 #include <QQmlEngine>
@@ -89,8 +88,8 @@ bool BootstrapperBase::initialize()
     m_state = State::ResolvingServices;
     std::shared_ptr<IWindowManager> service;
     if (m_instanceProvider) {
-        m_iocBinding = std::make_unique<IoCDetail::Binding>(m_instanceProvider);
-        service = m_instanceProvider->windowManager();
+        m_iocBinding = m_instanceProvider->bind();
+        service = m_instanceProvider->resolveWindowManager();
     } else {
         service = std::make_shared<WindowManager>();
     }
@@ -105,15 +104,19 @@ bool BootstrapperBase::initialize()
     return true;
 }
 
-bool BootstrapperBase::setInstanceProvider(std::shared_ptr<IInstanceProvider> provider)
+bool BootstrapperBase::canRegisterProvider() const
 {
     if (m_state != State::Configuring)
         return fail(QStringLiteral("Instance provider can only be set during configure"));
-    if (!provider)
-        return fail(QStringLiteral("Instance provider must not be null"));
     if (m_instanceProvider)
         return fail(QStringLiteral("Instance provider can only be set once"));
-    m_instanceProvider = std::move(provider);
+    return true;
+}
+
+bool BootstrapperBase::registerProvider(ProviderRegistration registration)
+{
+    if (!canRegisterProvider()) return false;
+    m_instanceProvider = std::move(registration);
     return true;
 }
 

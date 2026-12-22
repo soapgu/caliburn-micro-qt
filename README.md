@@ -1,6 +1,6 @@
 # Caliburn.Micro.Qt
 
-> 2026-11-13：Provider 已改为非模板 `IInstanceProvider` 固定契约与 `InstanceProvider<Injector>` 模板实现层。应用以 `TypedIoC<Provider>` 的 `IoC` 别名直接调用 `Get<T>()`／`Create<T>()`，无类型白名单、名称或集合接口。Bootstrapper 保留安装接口，根模型统一使用显式工厂；绑定与关闭回收顺序不变。见 [A1 框架 IoC 设计](docs/A1框架IoC设计.md)。
+> v1.5.0 开发分支由框架提供 `IoC` 类，应用在装配头文件中定义一个 `IoCAdapter`，通过 `IoC::Configure` 登记 Provider，通过 `IoC::Get<T>()` 和 `IoC::Create<T>()` 访问实例。接入与迁移见 [IoC 重构设计](docs/计划/v1.5.0%20IoC%20重构设计.md)。 参见 [v1.5.0 联调验收记录](docs/验收/v1.5.0-IoC验收记录.md)。
 
 受 **Caliburn.Micro** 启发，面向 **Qt Quick / QML 与 C++** 的 MVVM 支撑框架。
 
@@ -67,7 +67,7 @@ flowchart LR
 | ActionMessage / CanXxx | QML 原生属性绑定与事件处理器 | 1.0 不移植动作组件；显式绑定 enabled 并调用具体 VM，方法自身检查业务条件。 |
 | IWindowManager / WindowManager | IWindowManager、WindowManager、内部 DialogWindow | 创建普通 QQuickWindow 窗口与独立模态弹窗，统一关闭守卫和双向关闭桥接；弹窗以 QFuture 交付结果。 |
 | IGuardClose / 关闭策略 | Conductor 关闭守卫与直接许可回调 | 覆盖成员关闭、单项替换及普通停用、父级关闭许可，以及窗口关闭；许可可延后交付，生命周期同步执行。 |
-| IoC / 构造注入 | `IInstanceProvider`、`InstanceProvider<Injector>` 与 `TypedIoC<Provider>` | 应用 Provider 持有 DI 后端，通过强类型 Get/Create 获取共享服务或创建独占对象；原有示例继续使用显式组合根。 |
+| IoC / 构造注入 | `IoC`、`ApplicationIoC<Factory>` 与 `InstanceProvider<Injector>` | 应用通过 `IoCAdapter` 指定工厂，框架按工厂返回类型访问 Provider。原有示例继续使用显式组合根。 |
 | Bootstrapper | BootstrapperBase + AppBootstrapper | configure 配置定位规则与根工厂，onStartup 显示根窗口，run 统一生命周期与清理。 |
 
 ## 核心类型与契约
@@ -89,8 +89,8 @@ flowchart LR
 | ViewHostState | 公开、可创建的 QML 辅助类型 | 保护 VM 借用并验证 View 注入；页面装配优先使用 ViewHost，见 [公开接口](docs/ViewHost.md#4-借用与所有权)。 |
 | BootstrapperBase | C++ 应用启动基类 | 编排配置、根对象创建、窗口加载、生命周期及退出清理，不依赖 DI 库。 |
 | IWindowManager | 抽象 QObject 服务 | showWindow 接管普通窗口模型；showDialogAsync 接管弹窗模型，以 `QFuture<DialogResult>` 交付结果。 |
-| IInstanceProvider / `InstanceProvider<Injector>` | 固定窗口服务契约与模板实现 | 获取窗口服务，按后端绑定解析共享对象或创建默认 unique_ptr。 |
-| `TypedIoC<Provider>` | 强类型 C++ 门面 | 通过应用的 IoC 别名访问唯一活动 Provider，仅提供 Get/Create。 |
+| `InstanceProvider<Injector>` | DI 容器适配 | 将共享解析和独占创建转发给应用注入器。 |
+| `IoC` | 全局 C++ 入口 | `Configure` 登记 Provider，`Get<T>` 获取共享实例，`Create<T>` 创建独占实例。 |
 | IWindowManagerLifecycle | 可选窗口服务能力接口 | Provider 提供的窗口服务须同时实现此接口，供 Bootstrapper 准备退出、释放资源和订阅清理失败。 |
 | WindowManager | C++ 服务 | 创建窗口与弹窗，管理类型化注入、可选生命周期、守卫、资源清理及焦点恢复。 |
 | DialogWindow | 模块私有 C++ 窗口 | 承载 Item View，设置应用级模态；服务负责守卫、清理与焦点恢复。 |
