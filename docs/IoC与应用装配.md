@@ -1,23 +1,37 @@
 # IoC 与应用装配
 
-> 2026-11-13：当前 Provider 已模板化，固定基类契约与任意类型创建分离，见 [A1 框架 IoC 设计](A1框架IoC设计.md)。下述局部 injector 示例仍是未接入全局门面的显式装配示例。
+> 全局入口的接入与迁移见 [v1.5.0 IoC 重构设计](计划/v1.5.0%20IoC%20重构设计.md)。下文的 4C 示例仍采用局部注入器显式装配。
 
 当前 4C 已将 Shell 改为 Collection.OneActive，提供 Home/Detail 导航，两页共享计数服务，见 [4C 验收记录](验收/4C验收记录.md)。4B 单项接入及更早装配方式的历史结果分别见 [4B 验收记录](验收/4B验收记录.md) 与 [IoC 装配验收记录](验收/IoC装配验收记录.md)。
 
 Boost.Ext.DI 固定为 v1.3.2，由 FetchContent 在首次配置时下载官方单头文件到构建目录并校验 SHA-256；不再提交 boost/di.hpp 副本。装配库仍私有链接 Caliburn::BoostDI，由项目定义 INTERFACE 目标，不执行上游 CMake，不改变构造注入接口。框架单独构建不获取 DI；依赖来源及许可证见 [Boost.DI 说明](../third_party/boost-di/README.md)，缓存和离线方法见 [日志接入](日志接入.md#依赖下载与离线构建)。
 
-## 当前模板 Provider 与全局入口
+## 应用适配器与全局入口
+
+框架定义 `IoC` 类并前向声明 `IoCAdapter`。在应用装配头文件中包含工厂声明和框架头文件，随后在全局命名空间定义适配器。工厂须返回具体的 `std::shared_ptr<P>`。如果工厂使用推导返回类型，定义适配器前要能看到工厂实现。
 
 ```cpp
 #include <CaliburnMicroQt/IoC.h>
-using IoC = TypedIoC<ApplicationInstanceProvider>;
-auto service = IoC::Get<MyService>();
-auto page = IoC::Create<MyPageViewModel>();
+#include "ApplicationProvider.h"
+
+struct IoCAdapter : ApplicationIoC<app::makeProvider> {};
 ```
 
-应用 Provider 继承 InstanceProvider<Injector>，后者继承非模板 IInstanceProvider。应用一次性装配 injector 后移交模板层持有，绑定与 injector 类型须在调用处可见。共享作用域由 DI 后端决定；create 直接返回默认 unique_ptr。没有类型白名单、名称参数、集合接口或类型擦除结果包装，后端构造异常原样传播。
+所有调用全局入口的源文件都包含同一份装配头文件。以下示例假设工厂接收一个会话对象，省略视图映射配置。
 
-Bootstrapper 保持 setInstanceProvider(shared_ptr<IInstanceProvider>)，配置成功后绑定唯一全局弱引用，通过 `IInstanceProvider::windowManager()` 获取窗口服务。派生类调用 `BootstrapperBase::windowManager()` 只读取已取得的实例。TypedIoC 静态转换为应用选择的具体 Provider，再调用模板方法；别名与安装类型必须一致。根模型统一显式登记 registerRootFactory，不再通过基类自动创建。窗口服务校验、绑定有效期及退出回收顺序保持不变。
+```cpp
+bool AppBootstrapper::configure()
+{
+    return IoC::Configure(*this, m_session)
+        && registerRootFactory<ShellViewModel>([] {
+               return IoC::Create<ShellViewModel>();
+           });
+}
+```
+
+`IoC::Configure` 在配置阶段创建并登记 Provider。配置成功返回后，启动器发布绑定并调用 `resolve<IWindowManager>()`。此时才能通过 `IoC::Get<T>()` 获取共享实例或通过 `IoC::Create<T>()` 创建独占实例。共享作用域由 DI 后端决定。退出时，窗口和根工厂清理完毕后解除绑定。
+
+直接调用 `setInstanceProvider(std::shared_ptr<P>)` 并在根工厂内捕获具体 Provider 的应用，以及完全使用默认窗口服务的应用，都可以省略 `IoCAdapter`。
 
 ## 4C 构造接口与模块边界
 

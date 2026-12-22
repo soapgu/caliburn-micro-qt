@@ -3,7 +3,7 @@
 #include <CaliburnMicroQt/InstanceError.h>
 #include <CaliburnMicroQt/ProviderTraits.h>
 
-// 应用别名使用安装时的 Provider 类型。每次调用持有强引用，绑定类型不匹配时拒绝访问。
+// 按安装时的具体 Provider 类型访问。每次调用持有强引用，绑定类型不匹配时拒绝访问。
 template<class Provider>
 class TypedIoC
 {
@@ -38,4 +38,37 @@ class ApplicationIoC
 
 public:
     static constexpr auto makeProvider = Factory;
+};
+
+class BootstrapperBase;
+// 使用全局入口的应用在装配头文件中定义唯一的 IoCAdapter。
+struct IoCAdapter;
+
+namespace IoCDetail {
+
+// 仅在调用 Get/Create 时才需要适配器的完整定义。
+template<class Adapter>
+struct Access
+{
+    template<class T> static std::shared_ptr<T> Get()
+    {
+        return Adapter::template Get<T>();
+    }
+
+    template<class T> static std::unique_ptr<T> Create()
+    {
+        return Adapter::template Create<T>();
+    }
+};
+
+} // namespace IoCDetail
+
+class IoC final : public IoCDetail::Access<IoCAdapter>
+{
+public:
+    IoC() = delete;
+
+    // 仅在 BootstrapperBase::configure() 中调用，配置成功后由启动器发布绑定。
+    template<class... Args>
+    [[nodiscard]] static bool Configure(BootstrapperBase &bootstrapper, Args&&... args);
 };

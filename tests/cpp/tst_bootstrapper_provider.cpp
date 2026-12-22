@@ -19,7 +19,6 @@
 Q_IMPORT_QML_PLUGIN(CaliburnMicroQtPlugin)
 
 class BootstrapProvider;
-using IoC = TypedIoC<BootstrapProvider>;
 static bool iocUnavailable();
 
 struct Observations {
@@ -51,6 +50,9 @@ struct Observations {
     std::weak_ptr<IWindowManager> windows;
     std::shared_ptr<IWindowManager> retained;
 };
+
+static std::shared_ptr<BootstrapProvider> makeBootstrapProvider(Observations &state, TestInjector injector);
+struct IoCAdapter : ApplicationIoC<makeBootstrapProvider> {};
 
 class ProviderRoot : public ScreenViewModel
 {
@@ -174,13 +176,12 @@ private:
     Observations &state;
 };
 
-static auto makeBootstrapProvider(Observations &state, TestInjector injector)
+static std::shared_ptr<BootstrapProvider> makeBootstrapProvider(Observations &state, TestInjector injector)
 {
     auto provider = std::make_shared<BootstrapProvider>(state, std::move(injector));
     state.provider = provider;
     return provider;
 }
-using AppIoC = ApplicationIoC<makeBootstrapProvider>;
 
 static auto countedFactory(int &calls, std::unique_ptr<TestInjector> injector)
 {
@@ -222,7 +223,7 @@ protected:
         // 仅在配置成功并发布绑定后解析窗口服务。
         if (state.scenario == "nullSet") return install(std::shared_ptr<BootstrapProvider>{});
         if (state.scenario == "applicationIoC") {
-            if (!configureIoC<AppIoC>(state, std::move(injector))) return false;
+            if (!IoC::Configure(*this, state, std::move(injector))) return false;
         } else if (!install(makeBootstrapProvider(state, std::move(injector)))) {
             return false;
         }
@@ -252,8 +253,8 @@ protected:
         } else if (state.scenario == "applicationIoC") {
             if (!registerRootFactory<ProviderRoot>([this] {
                 state.factorySameService = windowManager() == state.windows.lock()
-                                        && AppIoC::Get<int>() == state.marker;
-                return AppIoC::Create<ProviderRoot>();
+                                        && IoC::Get<int>() == state.marker;
+                return IoC::Create<ProviderRoot>();
             })) return false;
         } else if (state.scenario == "iocFactory") {
             if (!registerRootFactory<ProviderRoot>([this] {

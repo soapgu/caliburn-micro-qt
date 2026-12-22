@@ -1,6 +1,6 @@
 #include <CaliburnMicroQt/IoC.h>
 #include <CaliburnMicroQt/IoCBinding.h>
-#include "../support/TestInstanceProvider.h"
+#include "../support/TestIoCAdapter.h"
 #include <QtTest>
 #include <thread>
 
@@ -8,7 +8,8 @@ std::shared_ptr<int> resolveMarkerFromOtherUnit();
 std::shared_ptr<int> resolveFactoryMarkerFromOtherUnit();
 
 namespace {
-using IoC = TypedIoC<TestInstanceProvider>;
+static_assert(std::is_final_v<IoC> && !std::is_default_constructible_v<IoC>);
+static_assert(std::is_same_v<decltype(IoC::Get<int>()), std::shared_ptr<int>>);
 static_assert(!std::is_copy_constructible_v<IoCDetail::Binding>);
 static_assert(!std::is_move_constructible_v<IoCDetail::Binding>);
 struct Value { int number = 7; };
@@ -71,7 +72,7 @@ private slots:
         const auto value = injector.marker;
         bool fail = false;
         injector.beforeCreate = [&] { if (fail) throw std::logic_error("原始依赖异常"); };
-        auto provider = std::make_shared<TestInstanceProvider>(std::move(injector));
+        auto provider = IoCAdapter::makeProvider(std::move(injector));
         std::shared_ptr<int> retained;
         {
             IoCDetail::Binding binding(provider);

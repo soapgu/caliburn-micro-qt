@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <CaliburnMicroQt/WindowOptions.h>
+#include <CaliburnMicroQt/IoC.h>
 #include <CaliburnMicroQt/IoCBinding.h>
 #include <CaliburnMicroQt/ProviderTraits.h>
 #include <QHash>
@@ -23,6 +24,8 @@ struct RootViewOptions { WindowOptions window; };
 // 运行单个根窗口；应用在 configure 中提供映射和对象工厂。
 class BootstrapperBase : public QObject
 {
+    friend class IoC;
+
 public:
     explicit BootstrapperBase(QGuiApplication &app);
     ~BootstrapperBase() override;
@@ -135,3 +138,9 @@ private:
     QMetaObject::Connection m_windowCleanupConnection;
     bool m_cleanupFailed = false;
 };
+
+template<class... Args>
+bool IoC::Configure(BootstrapperBase &bootstrapper, Args&&... args)
+{
+    return bootstrapper.configureIoC<IoCAdapter>(std::forward<Args>(args)...);
+}
