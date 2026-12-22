@@ -6,3 +6,8 @@ std::shared_ptr<int> resolveMarkerFromOtherUnit()
 {
     return TypedIoC<TestInstanceProvider>::Get<int>();
 }
+
+std::shared_ptr<int> resolveFactoryMarkerFromOtherUnit()
+{
+    return TestAppIoC::Get<int>();
+}

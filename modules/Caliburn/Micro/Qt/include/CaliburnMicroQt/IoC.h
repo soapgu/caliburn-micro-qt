@@ -28,3 +28,14 @@ public:
         }
     }
 };
+
+// 同一个工厂决定启动时创建的 Provider 和 Get/Create 使用的类型。
+template<auto Factory>
+class ApplicationIoC
+    : public TypedIoC<IoCDetail::ProviderOf<Factory>>
+{
+    static_assert(Factory != nullptr, "ApplicationIoC 的工厂函数不能为空");
+
+public:
+    static constexpr auto makeProvider = Factory;
+};

@@ -174,6 +174,20 @@ private:
     Observations &state;
 };
 
+static auto makeBootstrapProvider(Observations &state, TestInjector injector)
+{
+    auto provider = std::make_shared<BootstrapProvider>(state, std::move(injector));
+    state.provider = provider;
+    return provider;
+}
+using AppIoC = ApplicationIoC<makeBootstrapProvider>;
+
+static auto countedFactory(int &calls, std::unique_ptr<TestInjector> injector)
+{
+    ++calls;
+    return injector ? makeInstanceProvider(std::move(*injector)) : nullptr;
+}
+
 // 仅提供窗口解析，无基类、无 create<T>()。
 struct WindowOnlyProvider {
     std::function<void()> onResolve;
@@ -206,10 +220,14 @@ protected:
         TestInjector injector;
         injector.marker = state.marker;
         // 仅在配置成功并发布绑定后解析窗口服务。
-        auto provider = std::make_shared<BootstrapProvider>(state, injector);
-        state.provider = provider;
         if (state.scenario == "nullSet") return install(std::shared_ptr<BootstrapProvider>{});
-        if (!install(provider)) return false;
+        if (state.scenario == "applicationIoC") {
+            if (!configureIoC<AppIoC>(state, std::move(injector))) return false;
+        } else if (!install(makeBootstrapProvider(state, std::move(injector)))) {
+            return false;
+        }
+        auto provider = state.provider.lock();
+        if (!provider) return false;
         if (state.scenario == "repeatSet") return install(provider);
         if (state.scenario == "configureFailure") return false;
         if (state.scenario == "configureThrows") throw std::runtime_error("配置异常");
@@ -230,6 +248,12 @@ protected:
             if (!registerRootFactory<ProviderRoot>([this, provider] {
                 state.factorySameService = windowManager() == provider->windows;
                 return provider->create<ProviderRoot>();
+            })) return false;
+        } else if (state.scenario == "applicationIoC") {
+            if (!registerRootFactory<ProviderRoot>([this] {
+                state.factorySameService = windowManager() == state.windows.lock()
+                                        && AppIoC::Get<int>() == state.marker;
+                return AppIoC::Create<ProviderRoot>();
             })) return false;
         } else if (state.scenario == "iocFactory") {
             if (!registerRootFactory<ProviderRoot>([this] {
@@ -348,6 +372,31 @@ private slots:
         QCOMPARE(idle.exits, 0);
     }
 
+    void factoryRegistration()
+    {
+        struct Probe final : BootstrapperBase {
+            using BootstrapperBase::BootstrapperBase;
+            using CountedIoC = ApplicationIoC<countedFactory>;
+            int calls = 0;
+            bool rejectedNull = false, installed = false, rejectedDuplicate = false;
+            bool install() { return configureIoC<CountedIoC>(calls, std::make_unique<TestInjector>()); }
+            bool configure() override {
+                rejectedNull = !configureIoC<CountedIoC>(calls, nullptr);
+                installed = install();
+                rejectedDuplicate = !install();
+                return false; // 主动中止配置，验证未发布绑定。
+            }
+        };
+        Probe probe(*qobject_cast<QGuiApplication *>(qApp));
+        QVERIFY(!probe.install());
+        QCOMPARE(probe.calls, 0);
+        QCOMPARE(probe.run(), 1);
+        QVERIFY(probe.rejectedNull && probe.installed && probe.rejectedDuplicate);
+        QVERIFY(!probe.install());
+        QCOMPARE(probe.calls, 2);
+        QVERIFY(iocUnavailable());
+    }
+
     void registrationMustEndWithConfigure()
     {
         struct Probe final : BootstrapperBase {
@@ -420,7 +469,7 @@ private slots:
     void startup_data() {
         QTest::addColumn<QString>("scenario");
         QTest::addColumn<bool>("quitPolicy");
-        for (const char *name : {"success", "normalClose", "dialogIdentity", "directFactory", "iocFactory",
+        for (const char *name : {"success", "normalClose", "dialogIdentity", "directFactory", "iocFactory", "applicationIoC",
                 "legacy", "legacyNull", "legacyThrows",
                 "nullSet", "repeatSet", "configureFailure", "configureThrows", "serviceMissing", "serviceThrows", "missingLifecycle",
                 "serviceParent", "serviceThread", "subscriptionFailure", "subscriptionThrows", "rootMissing", "rootThrows",
@@ -435,7 +484,7 @@ private slots:
     }
     void startup() {
         QFETCH(QString, scenario);
-        const QStringList successes{"success", "normalClose", "dialogIdentity", "directFactory", "iocFactory",
+        const QStringList successes{"success", "normalClose", "dialogIdentity", "directFactory", "iocFactory", "applicationIoC",
                                     "legacy", "retained", "sequential"};
         auto *app = qobject_cast<QGuiApplication *>(qApp);
         QFETCH(bool, quitPolicy);

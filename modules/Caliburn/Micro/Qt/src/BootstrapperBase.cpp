@@ -104,12 +104,18 @@ bool BootstrapperBase::initialize()
     return true;
 }
 
-bool BootstrapperBase::registerProvider(ProviderRegistration registration)
+bool BootstrapperBase::canRegisterProvider() const
 {
     if (m_state != State::Configuring)
         return fail(QStringLiteral("Instance provider can only be set during configure"));
     if (m_instanceProvider)
         return fail(QStringLiteral("Instance provider can only be set once"));
+    return true;
+}
+
+bool BootstrapperBase::registerProvider(ProviderRegistration registration)
+{
+    if (!canRegisterProvider()) return false;
     m_instanceProvider = std::move(registration);
     return true;
 }

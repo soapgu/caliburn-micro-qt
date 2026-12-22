@@ -18,3 +18,9 @@ public:
 private:
     Injector m_injector;
 };
+
+template<class Injector>
+auto makeInstanceProvider(Injector injector)
+{
+    return std::make_shared<InstanceProvider<Injector>>(std::move(injector));
+}

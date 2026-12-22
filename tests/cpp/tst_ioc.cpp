@@ -5,12 +5,15 @@
 #include <thread>
 
 std::shared_ptr<int> resolveMarkerFromOtherUnit();
+std::shared_ptr<int> resolveFactoryMarkerFromOtherUnit();
 
 namespace {
 using IoC = TypedIoC<TestInstanceProvider>;
 static_assert(!std::is_copy_constructible_v<IoCDetail::Binding>);
 static_assert(!std::is_move_constructible_v<IoCDetail::Binding>);
 struct Value { int number = 7; };
+
+std::shared_ptr<TestInstanceProvider> emptyProvider() noexcept { return {}; }
 
 // 只声明签名，确保检查按请求独立进行，不要求 Provider 继承框架接口。
 struct WindowOnly
@@ -46,6 +49,17 @@ class IoCTests : public QObject
 {
     Q_OBJECT
 private slots:
+    void applicationFactory() {
+        auto provider = TestAppIoC::makeProvider();
+        static_assert(std::is_same_v<decltype(provider), std::shared_ptr<InstanceProvider<TestInjector>>>);
+        IoCDetail::Binding binding(provider);
+        QCOMPARE(TestAppIoC::Get<int>(), provider->resolve<int>());
+        QCOMPARE(resolveFactoryMarkerFromOtherUnit(), provider->resolve<int>());
+        QCOMPARE(TestAppIoC::Create<Value>()->number, 7);
+        using OtherIoC = ApplicationIoC<emptyProvider>;
+        QCOMPARE(errorOf([] { OtherIoC::Get<int>(); }).code(), InstanceErrorCode::ProviderTypeMismatch);
+    }
+
     void unboundRequests() {
         const auto error = errorOf([] { IoC::Create<Value>(); });
         QCOMPARE(error.code(), InstanceErrorCode::NotBound);

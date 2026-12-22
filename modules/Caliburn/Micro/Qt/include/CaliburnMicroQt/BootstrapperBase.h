@@ -36,6 +36,14 @@ protected:
     // 启动中途失败也会调用，须允许应用资源尚未创建。
     virtual void onExit() {}
 
+    // 先检查登记时机，避免无效调用触发应用工厂的副作用。
+    template<class AppIoC, class... Args>
+    [[nodiscard]] bool configureIoC(Args&&... args)
+    {
+        if (!canRegisterProvider()) return false;
+        return setInstanceProvider(AppIoC::makeProvider(std::forward<Args>(args)...));
+    }
+
     // 仅配置阶段设置一次；登记不解析，引用保留至退出清理结束。
     template<class P>
     [[nodiscard]] bool setInstanceProvider(std::shared_ptr<P> provider)
@@ -104,6 +112,7 @@ private:
         std::function<std::shared_ptr<IWindowManager>()> resolveWindowManager;
     };
 
+    bool canRegisterProvider() const;
     bool registerProvider(ProviderRegistration registration);
     bool initialize();
     bool selectWindowService(std::shared_ptr<IWindowManager> service);

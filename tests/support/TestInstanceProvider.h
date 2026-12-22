@@ -1,5 +1,6 @@
 #pragma once
 #include <CaliburnMicroQt/InstanceProvider.h>
+#include <CaliburnMicroQt/IoC.h>
 #include <functional>
 #include <type_traits>
 
@@ -23,6 +24,13 @@ struct TestInjector
             return Pointer(new typename Pointer::element_type());
     }
 };
+
+inline auto makeTestProvider()
+{
+    return makeInstanceProvider(TestInjector{});
+}
+
+using TestAppIoC = ApplicationIoC<makeTestProvider>;
 
 class TestInstanceProvider : public InstanceProvider<TestInjector>
 {
