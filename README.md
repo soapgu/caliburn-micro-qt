@@ -1,6 +1,6 @@
 # Caliburn.Micro.Qt
 
-> v1.5.0 开发分支由框架提供 `IoC` 类，应用在装配头文件中定义一个 `IoCAdapter`，通过 `IoC::Configure` 登记 Provider，通过 `IoC::Get<T>()` 和 `IoC::Create<T>()` 访问实例。接入与迁移见 [IoC 重构设计](docs/计划/v1.5.0%20IoC%20重构设计.md)。 参见 [v1.5.0 联调验收记录](docs/验收/v1.5.0-IoC验收记录.md)。
+> v1.5.0 由框架提供 `IoC` 类，应用在装配头文件中定义一个 `IoCAdapter`，通过 `IoC::Configure` 登记 Provider，通过 `IoC::Get<T>()` 和 `IoC::Create<T>()` 访问实例。接入与迁移见 [IoC 重构设计](docs/计划/v1.5.0%20IoC%20重构设计.md)。 参见 [v1.5.0 联调验收记录](docs/验收/v1.5.0-IoC验收记录.md)。
 
 受 **Caliburn.Micro** 启发，面向 **Qt Quick / QML 与 C++** 的 MVVM 支撑框架。
 
@@ -312,6 +312,29 @@ cmake --build build
 [GitHub Actions CI](https://github.com/soapgu/caliburn-micro-qt/actions/workflows/ci.yml) 在推送 main、向 main 提交 PR 或手动触发时运行。工作流固定 Qt 6.8.3，分别使用 Ubuntu 24.04 x64 与 macOS 15 arm64，覆盖框架和示例构建、全部 CTest、all_qmllint、仅框架构建、Release 日志默认级别与调用位置，以及仓库外独立消费工程的构建与集成测试。
 
 QML 测试使用 offscreen/software；CI 不替代 Cocoa 人工窗口操作或麒麟验收。Qt 安装缓存用于减少重复下载，测试报告及配置日志保存 7 天，可在每次运行的附件中下载。工作流文件位于 [.github/workflows/ci.yml](.github/workflows/ci.yml)。
+
+## 1.5 版本发布
+
+框架统一提供 `IoC::Configure`、`IoC::Get<T>()` 和 `IoC::Create<T>()`。CMake 项目版本为 1.5.0，QML 导入仍为 `Caliburn.Micro.Qt 1.0`。
+
+### C++ 接入与迁移
+
+应用移除旧的 IoC 别名，在装配头文件的全局命名空间定义一个适配器。工厂返回的具体 Provider 类型同时用于登记和访问。
+
+```cpp
+struct IoCAdapter : ApplicationIoC<snake::makeApplicationProvider> {};
+```
+
+- 在启动器的 `configure()` 中检查 `IoC::Configure(*this, m_session, m_settings)` 的返回值，继续登记无参根工厂。配置成功返回后才能解析实例。
+- 删除 `IInstanceProvider` 基类依赖。已有对象可通过 `setInstanceProvider` 登记。未使用 Provider 的应用继续使用默认窗口服务。
+- `InstanceError` 保留 `code()` 和 `what()`。按场景处理 `NotBound`、`ProviderExpired`、`ProviderTypeMismatch` 和 `WrongThread`，移除旧请求和依赖链字段。
+- 下游将 FetchContent 标签改为 `v1.5.0`，清除本地源码覆盖并完整重编。详见[下游迁移指南](https://github.com/soapgu/caliburn-micro-qt/blob/v1.5.0/docs/下游接入.md)。
+
+### 验收
+
+本机框架 167/167、Release 日志 2/2、独立消费工程 1/1、贪吃蛇隔离联调 6/6，QML 检查通过。[PR 双平台 CI](https://github.com/soapgu/caliburn-micro-qt/actions/runs/51002944783) 已通过 Ubuntu 24.04 和 macOS 15 的 Qt 6.8.3 验证。
+
+[完整变更](https://github.com/soapgu/caliburn-micro-qt/compare/v1.4.0...v1.5.0)
 
 ## 1.4 版本发布
 
