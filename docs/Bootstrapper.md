@@ -1,6 +1,6 @@
 # Bootstrapper 与应用启动
 
-> Bootstrapper 负责创建并转交根模型。默认窗口服务由各自的 `ManagedWindow` 独占主窗和辅助窗模型。已安装 Provider 时，IoC 绑定持续到窗口和工厂释放完毕。详见 [IoC 重构设计](计划/v1.5.0%20IoC%20重构设计.md)和[普通窗口所有权迁移](下游接入.md#普通窗口所有权迁移)。
+> Bootstrapper 负责创建并转交根模型。默认窗口服务由各自的 `ManagedWindow` 独占主窗和辅助窗模型。已安装 Provider 时，IoC 绑定持续到窗口和工厂释放完毕。详见 [IoC 重构设计](计划/v1.5.0%20IoC%20重构设计.md)和[普通窗口所有权迁移](下游接入.md#普通窗口所有权迁移)。 参见 [v1.5.0 联调验收记录](验收/v1.5.0-IoC验收记录.md)。
 
 框架提供纯 C++ 的 `BootstrapperBase`，应用派生 `AppBootstrapper`。它不向 QML 注册类型，不依赖 Boost.Ext.DI，不创建 QGuiApplication。应用先创建 QGuiApplication，再创建 Bootstrapper，在主线程调用一次 `run()`；应用对象必须比 Bootstrapper 活得更久。
 

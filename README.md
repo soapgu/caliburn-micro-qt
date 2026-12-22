@@ -1,6 +1,6 @@
 # Caliburn.Micro.Qt
 
-> v1.5.0 开发分支由框架提供 `IoC` 类，应用在装配头文件中定义一个 `IoCAdapter`，通过 `IoC::Configure` 登记 Provider，通过 `IoC::Get<T>()` 和 `IoC::Create<T>()` 访问实例。接入与迁移见 [IoC 重构设计](docs/计划/v1.5.0%20IoC%20重构设计.md)。
+> v1.5.0 开发分支由框架提供 `IoC` 类，应用在装配头文件中定义一个 `IoCAdapter`，通过 `IoC::Configure` 登记 Provider，通过 `IoC::Get<T>()` 和 `IoC::Create<T>()` 访问实例。接入与迁移见 [IoC 重构设计](docs/计划/v1.5.0%20IoC%20重构设计.md)。 参见 [v1.5.0 联调验收记录](docs/验收/v1.5.0-IoC验收记录.md)。
 
 受 **Caliburn.Micro** 启发，面向 **Qt Quick / QML 与 C++** 的 MVVM 支撑框架。
 
